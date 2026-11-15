@@ -135,7 +135,7 @@ test('customized activation validates selected modules and user limits', async t
     assert.equal(low.status,409);
     const valid = await fetch(`${url}/api/portal/clients/9/subscription/cash`,{ method:'POST',headers,body:JSON.stringify({ ...cashBody,selected_modules:['stock'] }) });
     assert.equal(valid.status,201,JSON.stringify(await valid.json())); assert.ok(state.committed);
-    assert.equal(queries.find(q => q.sql.startsWith('INSERT INTO subscriptions')).values[5],'["stock"]');
+    assert.equal(queries.find(q => q.sql.startsWith('INSERT INTO subscriptions')).values[5],'["stock","reports"]');
 });
 
 function resetFixture({ status = 'trialing',unexpired = 1,paid = false,failAt,backupError,backupSize = 123,referenced = false } = {}) {

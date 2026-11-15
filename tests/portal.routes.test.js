@@ -163,7 +163,7 @@ test('platform administrators can create configurable plans with selected module
     assert.equal(response.status, 201);
     assert.deepEqual(await response.json(), { id: 44, message: 'Forfait créé.' });
     const insert = statements.find(item => item.sql.startsWith('INSERT INTO plans'));
-    assert.deepEqual(insert.values, ['clinic-custom', 'Clinique personnalisée', '["stock","sales"]', '{"stock":{"monthly":12000,"annual":120000},"sales":{"monthly":8000}}', 1000, 'XAF', 5, 10000, true]);
+    assert.deepEqual(insert.values, ['clinic-custom', 'Clinique personnalisée', '["stock","sales","reports"]', '{"stock":{"monthly":12000,"annual":120000},"sales":{"monthly":8000}}', 1000, 'XAF', 5, 10000, true]);
     assert.equal(committed, true);
 });
 

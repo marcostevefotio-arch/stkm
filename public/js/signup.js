@@ -6,7 +6,7 @@
     const cart = document.getElementById('signupCart'), errorBox = document.getElementById('signupError'), submit = document.getElementById('signupSubmit');
     const intervals = [['monthly', 'Mensuel'], ['annual', 'Annuel'], ['biennial', '2 ans']];
     const fixedModules = {
-        starter: ['stock', 'procurement', 'sales', 'cash'],
+        starter: ['stock', 'procurement', 'sales', 'cash', 'reports'],
         ultimate: ['stock', 'procurement', 'sales', 'patients', 'cash', 'reports', 'administration', 'support']
     };
     const safeText = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -74,7 +74,7 @@
             const cells = intervals.map(([interval]) => hasPrice(pricesByTerm?.[interval])
                 ? `<td>${formatPrice(pricesByTerm[interval], plan.currency)}</td>` : '<td class="module-na">—</td>').join('');
             return `<tr><th scope="row"><label><input type="checkbox" name="selected_module" value="${safeText(code)}"${selected ? ' checked' : ''}><span>${safeText(catalog.modules?.[code] || code)}</span></label></th>${cells}</tr>`;
-        }).join('');
+        }).join('') + `<tr><th scope="row"><label><input type="checkbox" checked disabled><span>${safeText(catalog.modules?.reports || 'Rapports & analyses')}</span></label></th><td colspan="3">Inclus dans tous les forfaits</td></tr>`;
         moduleOptions.innerHTML = `<table class="module-table"><thead><tr><th scope="col">Fonctionnalité</th><th scope="col">Mois</th><th scope="col">1 an</th><th scope="col">2 ans</th></tr></thead><tbody>${rows}</tbody></table>`;
         moduleOptions.querySelectorAll('input').forEach(input => input.addEventListener('change', updateIntervals));
     }
@@ -118,7 +118,7 @@
         }
         const rawDiscount = promo ? (promo.discount_type === 'percent' ? subtotal * Number(promo.discount_value) / 100 : Number(promo.discount_value)) : 0;
         const discount = Math.min(subtotal, rawDiscount), total = Math.max(0, subtotal - discount);
-        const moduleLines = plan.plan_type === 'customized' ? modules.map(module => `<div class="cart-line"><span>${safeText(catalog.modules?.[module] || module)}</span><b>${formatPrice(parseObject(plan.module_prices)[module][interval], plan.currency)}</b></div>`).join('') : '';
+        const moduleLines = plan.plan_type === 'customized' ? `${modules.map(module => `<div class="cart-line"><span>${safeText(catalog.modules?.[module] || module)}</span><b>${formatPrice(parseObject(plan.module_prices)[module][interval], plan.currency)}</b></div>`).join('')}<div class="cart-line"><span>${safeText(catalog.modules?.reports || 'Rapports & analyses')}</span><b>Inclus</b></div>` : '';
         const extraUsers = plan.plan_type === 'customized' ? users : Math.max(0, users - Number(plan.max_users));
         const userLine = extraUsers ? `<div class="cart-line"><span>${extraUsers} utilisateur(s) supplémentaire(s)</span><b>${formatPrice(Number(plan.extra_user_price) * extraUsers, plan.currency)}</b></div>` : '';
         cart.innerHTML = `<div class="cart-plan"><span class="cart-icon">▤</span><div><b>${safeText(plan.name)}</b><small>Facturation ${intervalLabel(interval).toLowerCase()} après l’essai de 7 jours</small></div></div>${moduleLines}${userLine}<div class="cart-line"><span>Tarif ${intervalLabel(interval).toLowerCase()}</span><b>${formatPrice(subtotal, plan.currency)}</b></div>${promo ? `<div class="cart-line cart-discount"><span>Promotion ${safeText(promo.code)}</span><b>− ${formatPrice(discount, plan.currency)}</b></div>` : ''}<div class="cart-line cart-total"><span>Total après l’essai</span><b>${formatPrice(total, plan.currency)} / ${intervalLabel(interval).toLowerCase()}</b></div><div class="cart-quotas"><span>✓ ${users} compte(s) utilisateur(s)</span><span>✓ Jusqu’à ${new Intl.NumberFormat('fr-FR').format(Number(plan.max_products))} produits</span></div>`;

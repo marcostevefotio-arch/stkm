@@ -6,7 +6,7 @@ const db = require('../config/database');
 const { getUsage } = require('../services/tenant-usage.service');
 const { DEFAULT_PROGRAM, getProgram, recordPaidInvoiceCommission } = require('../services/partner-commission.service');
 const databaseUpgrade = require('../services/database-upgrade.service');
-const { MODULES, MODULE_KEYS, INTERVALS, getPlanModules } = require('../config/pricing');
+const { MODULES, MODULE_KEYS, INTERVALS, getPlanModules, isIncludedModule, withIncludedModules } = require('../config/pricing');
 const { resetTrialData, RESET_MODULES } = require('../services/trial-reset.service');
 const { getSubscriptionReceipt } = require('../services/subscription-receipt.service');
 const tenantBackups = require('../services/tenant-backup.service');
@@ -250,12 +250,14 @@ router.get('/admin/pricing', requireAdmin, async (req, res, next) => {
 });
 
 function modulePricingInput(rawModules, rawPrices) {
-    if (!Array.isArray(rawModules) || !rawModules.length || rawModules.length > MODULE_KEYS.length ||
+    if (!Array.isArray(rawModules) || rawModules.length > MODULE_KEYS.length ||
         rawModules.some(module => !MODULE_KEYS.includes(module)) || new Set(rawModules).size !== rawModules.length ||
         !rawPrices || typeof rawPrices !== 'object' || Array.isArray(rawPrices) ||
-        Object.keys(rawPrices).some(module => !rawModules.includes(module))) return null;
+        Object.keys(rawPrices).some(module => !rawModules.includes(module) && !isIncludedModule(module))) return null;
+    const billableModules = rawModules.filter(module => !isIncludedModule(module));
+    if (!billableModules.length) return null;
     const modulePrices = {};
-    for (const module of rawModules) {
+    for (const module of billableModules) {
         const terms = rawPrices[module];
         if (!terms || typeof terms !== 'object' || Array.isArray(terms)) return null;
         const validTerms = {};
@@ -269,7 +271,7 @@ function modulePricingInput(rawModules, rawPrices) {
         if (!Object.keys(validTerms).length) return null;
         modulePrices[module] = validTerms;
     }
-    return { modules: rawModules, modulePrices };
+    return { modules: withIncludedModules(billableModules), modulePrices };
 }
 
 function configurablePlanInput(body = {}) {
@@ -699,7 +701,7 @@ router.post('/clients/:id/subscription/cash', requireAdmin, async (req, res, nex
                 body.selected_modules.some(module => !modules.includes(module))) {
                 throw Object.assign(new Error('Choisissez des modules valides pour le forfait personnalisé.'), { status: 400 });
             }
-            modules = body.selected_modules;
+            modules = withIncludedModules(body.selected_modules);
         }
         const [[users]] = await connection.execute("SELECT COUNT(*) total FROM users WHERE organization_id=? AND is_active=TRUE AND role<>'SUPER_ADMIN'", [req.params.id]);
         if (maxUsers < Number(users.total)) throw Object.assign(new Error('La limite doit couvrir les utilisateurs actifs du client.'), { status: 409 });

@@ -1,7 +1,7 @@
 (() => {
     const intervals = [['monthly', '1 mois'], ['annual', '1 an'], ['biennial', '2 ans']];
     const fixedModules = {
-        starter: ['stock', 'procurement', 'sales', 'cash'],
+        starter: ['stock', 'procurement', 'sales', 'cash', 'reports'],
         ultimate: ['stock', 'procurement', 'sales', 'patients', 'cash', 'reports', 'administration', 'support']
     };
     const formatPrice = (value, currency) => `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Number(value))} ${currency}`;
@@ -59,7 +59,7 @@
             const rows = Object.entries(parseObject(plan.module_prices))
                 .filter(([, values]) => validPrice(values?.[interval]))
                 .map(([module, values]) => `<li><span>${safeText(modules?.[module] || module)}</span><b>${formatPrice(values[interval], plan.currency)}</b></li>`);
-            card.querySelector('[data-module-prices]').innerHTML = `${rows.join('')}<li class="pricing-module-note">Tarif par utilisateur : ${formatPrice(plan.extra_user_price, plan.currency)}</li><li class="pricing-module-note">7 jours d’essai gratuit avec accès complet</li>`;
+            card.querySelector('[data-module-prices]').innerHTML = `${rows.join('')}<li><span>${safeText(modules?.reports || 'Rapports & analyses')}</span><b>Inclus</b></li><li class="pricing-module-note">Tarif par utilisateur : ${formatPrice(plan.extra_user_price, plan.currency)}</li><li class="pricing-module-note">7 jours d’essai gratuit avec accès complet</li>`;
             output.innerHTML = `<span>Tarifs des fonctionnalités · ${safeText(label)}</span><strong>À la carte</strong>`;
         } else {
             const base = Number(plan[`${interval}_price`]);

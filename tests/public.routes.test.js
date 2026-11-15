@@ -38,7 +38,7 @@ test('public catalog exposes active plans, promotions and published FAQ',async t
   plans:[{
    id:2,code:'starter',name:'Starter',plan_type:'starter',monthly_price:15000,annual_price:150000,
    biennial_price:280000,currency:'XAF',max_users:3,max_products:10000000,extra_user_price:5000,
-   included_modules:['stock','procurement','sales','cash'],module_prices:null,is_active:true,is_purchasable:true,
+   included_modules:['stock','procurement','sales','cash','reports'],module_prices:null,is_active:true,is_purchasable:true,
   }],
   promotions:[{id:3,code:'WELCOME'}],
   faqs:[{question:'Question ?',answer:'Réponse',category:'Compte'}],
@@ -85,7 +85,7 @@ test('public catalog keeps plans priced only annually or biennially',async t=>{
  db.execute=async sql=>{
   if(sql.includes('FROM plans'))return [[
    {id:8,code:'annual-only',name:'Offre annuelle',plan_type:'ultimate',monthly_price:null,annual_price:90000,biennial_price:null,currency:'XAF',max_users:5,max_products:1000,extra_user_price:5000,included_modules:[],module_prices:null,is_active:1},
-   {id:9,code:'customized',name:'Customized',plan_type:'customized',monthly_price:null,annual_price:null,biennial_price:null,currency:'XAF',max_users:1,max_products:1000,extra_user_price:0,included_modules:['reports'],module_prices:{reports:{biennial:45000}},is_active:0},
+   {id:9,code:'customized',name:'Customized',plan_type:'customized',monthly_price:null,annual_price:null,biennial_price:null,currency:'XAF',max_users:1,max_products:1000,extra_user_price:0,included_modules:['stock'],module_prices:{stock:{biennial:45000},reports:{biennial:5000}},is_active:0},
    {id:10,code:'ultimate',name:'Ultimate',plan_type:'ultimate',monthly_price:0,annual_price:null,biennial_price:null,currency:'XAF',max_users:5,max_products:1000,extra_user_price:5000,included_modules:[],module_prices:null,is_active:0},
   ],[]];
   if(sql.includes('FROM platform_promotions'))return [[],[]];
@@ -99,7 +99,9 @@ test('public catalog keeps plans priced only annually or biennially',async t=>{
  assert.deepEqual(catalog.plans.map(plan=>plan.id),[8,9,10]);
  assert.equal(catalog.plans[0].annual_price,90000);
  assert.equal(catalog.plans[0].is_purchasable,true);
- assert.equal(catalog.plans[1].module_prices.reports.biennial,45000);
+ assert.equal(catalog.plans[1].module_prices.stock.biennial,45000);
+ assert.equal(catalog.plans[1].module_prices.reports,undefined);
+ assert.deepEqual(catalog.plans[1].included_modules,['stock','reports']);
  assert.equal(catalog.plans[1].is_purchasable,false);
  assert.equal(catalog.plans[2].is_purchasable,false);
 });
@@ -265,7 +267,7 @@ test('signup creates the organization, owner and trial subscription in one trans
  assert.deepEqual(statements.find(item=>item.sql.startsWith('UPDATE organizations SET partner_id')).values,[6,42]);
  const subscription=statements.find(item=>item.sql.includes('INSERT INTO subscriptions'));
  assert.match(subscription.sql,/INTERVAL 7 DAY/);
- assert.deepEqual(subscription.values,[42,2,'2',3,'annual',139500,4,'["stock","procurement","sales","cash"]']);
+ assert.deepEqual(subscription.values,[42,2,'2',3,'annual',139500,4,'["stock","procurement","sales","cash","reports"]']);
  const audit=statements.find(item=>item.values?.includes('TENANT_SIGNUP_COMPLETED'));
  assert.match(audit.values[5],/"trial_days":7/);
  assert.match(audit.values[5],/"legal_documents":\{"versions":\{"conditions-generales":"[a-f0-9]{64}","politique-confidentialite":"[a-f0-9]{64}","accord-traitement-donnees":"[a-f0-9]{64}"\},"accepted_at":".+"\}/);

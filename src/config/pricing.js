@@ -12,9 +12,13 @@ const MODULE_KEYS=Object.keys(MODULES);
 const INTERVALS=['monthly','annual','biennial'];
 const INTERVAL_DAYS={monthly:30,annual:365,biennial:730};
 const PRICE_COLUMNS={monthly:'monthly_price',annual:'annual_price',biennial:'biennial_price'};
-const STARTER_MODULES=['stock','procurement','sales','cash'];
+// Included free of charge in every plan, including customized subscriptions.
+const INCLUDED_MODULES=['reports'];
+const isIncludedModule=module=>INCLUDED_MODULES.includes(module);
+const withIncludedModules=modules=>[...new Set([...(Array.isArray(modules)?modules:[]),...INCLUDED_MODULES])];
+const STARTER_MODULES=['stock','procurement','sales','cash','reports'];
 const ALL_MODULES=[...MODULE_KEYS];
-const CUSTOMIZED_MODULE_PRICES=Object.fromEntries(MODULE_KEYS.map(module=>[
+const CUSTOMIZED_MODULE_PRICES=Object.fromEntries(MODULE_KEYS.filter(module=>!isIncludedModule(module)).map(module=>[
  module,
  module==='stock'
   ?{monthly:12000,annual:120000,biennial:240000}
@@ -39,7 +43,7 @@ function getPlanModules(plan){
  if(plan.plan_type==='starter')return STARTER_MODULES;
  if(plan.plan_type==='ultimate'||plan.plan_type==='trial')return ALL_MODULES;
  const modules=parseJson(plan.included_modules,[]);
- return Array.isArray(modules)?modules.filter(module=>MODULE_KEYS.includes(module)):[];
+ return withIncludedModules(Array.isArray(modules)?modules.filter(module=>MODULE_KEYS.includes(module)):[]);
 }
 
 function getTermPrice(plan,interval,selectedModules=getPlanModules(plan),userLimit=Number(plan.max_users)){
@@ -49,8 +53,9 @@ function getTermPrice(plan,interval,selectedModules=getPlanModules(plan),userLim
  let amount;
  if(plan.plan_type==='customized'){
   const prices=parseJson(plan.module_prices,{});
-  if(!Array.isArray(selectedModules)||selectedModules.length===0)throw new Error('Sélectionnez au moins une fonctionnalité.');
-  amount=selectedModules.reduce((total,module)=>{
+  const billableModules=Array.isArray(selectedModules)?selectedModules.filter(module=>!isIncludedModule(module)):[];
+  if(billableModules.length===0)throw new Error('Sélectionnez au moins une fonctionnalité.');
+  amount=billableModules.reduce((total,module)=>{
    if(!MODULE_KEYS.includes(module)||!Number.isFinite(Number(prices?.[module]?.[interval])))throw new Error('Un tarif de fonctionnalité est indisponible pour cette période.');
    return total+Number(prices[module][interval]);
   },0)+Number(plan.extra_user_price)*requestedUsers;
@@ -64,4 +69,10 @@ function getTermPrice(plan,interval,selectedModules=getPlanModules(plan),userLim
  return Math.round(amount*100)/100;
 }
 
-module.exports={ALL_MODULES,CUSTOMIZED_MODULE_PRICES,DEFAULT_PLANS,INTERVAL_DAYS,INTERVALS,MODULES,MODULE_KEYS,PRICE_COLUMNS,STARTER_MODULES,getPlanModules,getTermPrice,parseJson};
+function withIncludedSubscriptionModules(value){
+ if(value===null||value===undefined)return value;
+ const modules=parseJson(value,[]);
+ return JSON.stringify(withIncludedModules(Array.isArray(modules)?modules:[]));
+}
+
+module.exports={ALL_MODULES,CUSTOMIZED_MODULE_PRICES,DEFAULT_PLANS,INCLUDED_MODULES,INTERVAL_DAYS,INTERVALS,MODULES,MODULE_KEYS,PRICE_COLUMNS,STARTER_MODULES,getPlanModules,getTermPrice,isIncludedModule,parseJson,withIncludedModules,withIncludedSubscriptionModules};

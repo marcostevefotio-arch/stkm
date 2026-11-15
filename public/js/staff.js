@@ -353,9 +353,9 @@
                     const planModules = plan => {
                         if (!plan) return [];
                         const configured = parsePlanValue(plan.included_modules, []);
-                        if (plan.plan_type === 'starter') return ['stock', 'procurement', 'sales', 'cash'];
+                        if (plan.plan_type === 'starter') return ['stock', 'procurement', 'sales', 'cash', 'reports'];
                         if (plan.plan_type === 'ultimate') return Object.keys(moduleLabels);
-                        return Array.isArray(configured) ? configured : [];
+                        return [...new Set([...(Array.isArray(configured) ? configured : []), 'reports'])];
                     };
                     const modulePricingEditor = plan => {
                         const selected = new Set(planModules(plan));
@@ -364,18 +364,19 @@
                         return `<div class="sp-plan-features"><h4>Fonctionnalités et tarifs par période</h4>${plan && !editable ? '<label><input type="checkbox" data-enable-custom-features> Configurer une sélection personnalisée de fonctionnalités</label>' : ''}<p class="sp-muted">Cochez les fonctionnalités incluses et renseignez au moins un tarif (mensuel, annuel ou 2 ans) pour chacune.</p><div class="sp-toolbar"><input type="search" data-feature-search placeholder="Rechercher une fonctionnalité…" aria-label="Rechercher une fonctionnalité"></div><div class="sp-table-wrap"><table class="sp-feature-table"><thead><tr><th>Fonctionnalité</th><th>Mensuel</th><th>Annuel</th><th>2 ans</th></tr></thead><tbody>${Object.entries(moduleLabels).map(([key, label]) => {
                             const terms = prices?.[key] || {};
                             const checked = selected.has(key);
+                            if (key === 'reports') return `<tr data-feature="${esc(key)}" data-feature-included data-feature-label="${esc(`${key} ${label} ${accountingDetails}`.toLocaleLowerCase())}"><th scope="row"><label><input type="checkbox" checked disabled> ${esc(label)}</label><small class="sp-muted">${esc(accountingDetails)}</small></th><td colspan="3" class="sp-muted">Inclus gratuitement dans tous les forfaits</td></tr>`;
                             return `<tr data-feature="${esc(key)}" data-feature-label="${esc(`${key} ${label} ${key === 'reports' ? accountingDetails : ''}`.toLocaleLowerCase())}"><th scope="row"><label><input type="checkbox" name="feature_module" value="${esc(key)}"${checked ? ' checked' : ''}${editable ? '' : ' disabled'}> ${esc(label)}</label>${key === 'reports' ? `<small class="sp-muted">${esc(accountingDetails)}</small>` : ''}</th>${[['monthly', 'Mensuel'], ['annual', 'Annuel'], ['biennial', '2 ans']].map(([term, title]) => `<td><label class="sp-feature-price"><span class="sp-sr-only">${esc(label)} · ${title}</span><input type="number" min="0.01" step="0.01" aria-label="${esc(`${label} · ${title}`)}" data-feature-term="${term}" value="${terms[term] ?? ''}"${checked && editable ? '' : ' disabled'}></label></td>`).join('')}</tr>`;
                         }).join('')}<tr data-feature-empty hidden><td colspan="4" class="sp-muted">Aucune fonctionnalité trouvée.</td></tr></tbody></table></div></div>`;
                     };
                     const bindModulePricingEditor = form => {
                         const editor = form.querySelector('.sp-plan-features');
                         const enabled = () => !editor.querySelector('[data-enable-custom-features]') || editor.querySelector('[data-enable-custom-features]').checked;
-                        const sync = () => editor.querySelectorAll('[data-feature]').forEach(card => {
+                        const sync = () => editor.querySelectorAll('[data-feature]:not([data-feature-included])').forEach(card => {
                             const checkbox = card.querySelector('[name="feature_module"]');
                             if (editor.querySelector('[data-enable-custom-features]')) checkbox.disabled = !enabled();
                             card.querySelectorAll('[data-feature-term]').forEach(input => { input.disabled = !enabled() || !checkbox.checked; });
                         });
-                        form.querySelectorAll('[data-feature]').forEach(card => {
+                        form.querySelectorAll('[data-feature]:not([data-feature-included])').forEach(card => {
                             const checkbox = card.querySelector('[name="feature_module"]');
                             checkbox.onchange = sync;
                         });
@@ -397,7 +398,7 @@
                         const enableCustom = form.querySelector('[data-enable-custom-features]');
                         if (enableCustom && !enableCustom.checked) return null;
                         const modules = [], modulePrices = {};
-                        form.querySelectorAll('[data-feature]').forEach(card => {
+                        form.querySelectorAll('[data-feature]:not([data-feature-included])').forEach(card => {
                             const checkbox = card.querySelector('[name="feature_module"]');
                             if (!checkbox.checked) return;
                             modules.push(checkbox.value);
@@ -413,7 +414,7 @@
                     });
                     const planTermAmount = (plan, term, column) => {
                         if (plan.plan_type !== 'customized') return plan[column] == null ? null : Number(plan[column]);
-                        const modules = planModules(plan), prices = parsePlanValue(plan.module_prices, {});
+                        const modules = planModules(plan).filter(module => module !== 'reports'), prices = parsePlanValue(plan.module_prices, {});
                         if (!modules.length || modules.some(module => prices?.[module]?.[term] === null || prices?.[module]?.[term] === undefined || !Number.isFinite(Number(prices[module][term])))) return null;
                         return modules.reduce((total, module) => total + Number(prices[module][term]), 0);
                     };
@@ -707,7 +708,7 @@
             field.hidden = plan?.plan_type !== 'customized';
             let modules = plan?.included_modules || [];
             if (typeof modules === 'string') modules = JSON.parse(modules);
-            field.innerHTML = `<legend>Modules du forfait personnalisé</legend>${modules.map(key => `<label class="sp-checkbox"><input type="checkbox" name="selected_modules" value="${esc(key)}" checked>${esc(moduleLabels[key] || key)}</label>`).join('')}`;
+            field.innerHTML = `<legend>Modules du forfait personnalisé</legend>${modules.filter(key => key !== 'reports').map(key => `<label class="sp-checkbox"><input type="checkbox" name="selected_modules" value="${esc(key)}" checked>${esc(moduleLabels[key] || key)}</label>`).join('')}<label class="sp-checkbox"><input type="checkbox" checked disabled>${esc(moduleLabels.reports || 'Rapports & analyses')} — inclus</label>`;
         };
         form.elements.plan_id.onchange = () => { try { updatePlan(); } catch (error) { form.querySelector('.sp-error').textContent = error.message; } };
         try { updatePlan(); } catch (error) { form.querySelector('.sp-error').textContent = error.message; form.querySelector('button').disabled = true; }

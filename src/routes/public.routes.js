@@ -3,7 +3,7 @@ const db=require('../config/database');
 const bcrypt=require('bcryptjs');
 const jwt=require('jsonwebtoken');
 const {randomBytes}=require('crypto');
-const {MODULES,MODULE_KEYS,getPlanModules,getTermPrice,parseJson}=require('../config/pricing');
+const {MODULES,MODULE_KEYS,getPlanModules,getTermPrice,isIncludedModule,parseJson,withIncludedModules}=require('../config/pricing');
 const {DOCUMENTS:LEGAL_DOCUMENTS,loadLegalSettings}=require('../config/legal-documents');
 
 const TRIAL_DAYS=7;
@@ -70,13 +70,14 @@ router.get('/catalog',async(req,res,next)=>{
     let hasPrice;
     if(plan.plan_type==='customized'){
      const prices=parseJson(plan.module_prices,{});
-     hasPrice=MODULE_KEYS.some(module=>Object.values(prices?.[module]||{}).some(price=>price!==null&&price!==undefined&&Number.isFinite(Number(price))&&Number(price)>0));
+     hasPrice=MODULE_KEYS.some(module=>!isIncludedModule(module)&&Object.values(prices?.[module]||{}).some(price=>price!==null&&price!==undefined&&Number.isFinite(Number(price))&&Number(price)>0));
     }else{
      hasPrice=['monthly_price','annual_price','biennial_price'].some(column=>plan[column]!==null&&plan[column]!==undefined&&Number.isFinite(Number(plan[column]))&&Number(plan[column])>0);
     }
     const isDefaultPlan=['starter','ultimate','customized'].includes(plan.code);
     if((!Boolean(Number(plan.is_active))||!hasPrice)&&!isDefaultPlan)return null;
-    return {...plan,is_active:Boolean(Number(plan.is_active)),is_purchasable:Boolean(Number(plan.is_active))&&hasPrice};
+    const prices=parseJson(plan.module_prices,null),modulePrices=prices&&typeof prices==='object'&&!Array.isArray(prices)?Object.fromEntries(Object.entries(prices).filter(([module])=>!isIncludedModule(module))):plan.module_prices;
+    return {...plan,included_modules:getPlanModules(plan),module_prices:modulePrices,is_active:Boolean(Number(plan.is_active)),is_purchasable:Boolean(Number(plan.is_active))&&hasPrice};
    }catch{return null;}
   });
   const visiblePlans=publicPlans.filter(Boolean);
@@ -141,7 +142,7 @@ router.post('/register',async(req,res,next)=>{
    return res.status(400).json({error:'Ce forfait n’est plus disponible. Actualisez le catalogue puis réessayez.'});
   }
   const selectedPlan=plans[0],maxUsers=userLimit??Number(selectedPlan.max_users);
-  const modules=selectedPlan.plan_type==='customized'?selectedModules:getPlanModules(selectedPlan);
+  const modules=selectedPlan.plan_type==='customized'?withIncludedModules(selectedModules):getPlanModules(selectedPlan);
   let contractAmount;
   try{
    contractAmount=getTermPrice(selectedPlan,interval,modules,maxUsers);
