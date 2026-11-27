@@ -1,4 +1,4 @@
-require('dotenv').config(); const express = require('express'), helmet = require('helmet'), compression = require('compression'), cors = require('cors'), rateLimit = require('express-rate-limit'), path = require('path');
+require('dotenv').config(); const express = require('express'), helmet = require('helmet'), compression = require('compression'), cors = require('cors'), rateLimit = require('./middleware/rate-limit'), path = require('path');
 const { authenticate } = require('./middleware/auth'), tenant = require('./middleware/tenant'), { requireFeature } = require('./middleware/plan-access'); const app = express();
 app.use(
     helmet({
