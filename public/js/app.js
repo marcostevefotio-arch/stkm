@@ -1279,12 +1279,18 @@
             });
             $('#add').onclick = () => productForm(root);
             root.querySelector('[data-product-labels]').onclick = () => productLabels(root, state.products);
-            if (root.dataset.productLabelHandler !== 'attached') {
-                root.dataset.productLabelHandler = 'attached';
-                root.addEventListener('click', event => { const button = event.target.closest('[data-product-label]'); if (button && root.contains(button)) productLabels(root, state.products, [button.dataset.productLabel]); });
+            if (root.dataset.productActionHandler !== 'attached') {
+                root.dataset.productActionHandler = 'attached';
+                root.addEventListener('click', async event => {
+                    const button = event.target.closest('[data-product-label], [data-edit-product], [data-archive-product]');
+                    if (!button || !root.contains(button)) return;
+                    if (button.hasAttribute('data-product-label')) { productLabels(root, state.products, [button.dataset.productLabel]); return; }
+                    if (button.hasAttribute('data-edit-product')) { productForm(root, state.products.find(product => String(product.id) === button.dataset.editProduct)); return; }
+                    const product = state.products.find(item => String(item.id) === button.dataset.archiveProduct);
+                    if (!product || !confirm(`Archiver « ${product.name} » ? Le journal des mouvements sera conservé.`)) return;
+                    try { await api(`/api/products/${encodeURIComponent(product.id)}`, { method: 'DELETE' }); toast('Produit archivé.'); await products(root); } catch (error) { toast(error.message); }
+                });
             }
-            root.querySelectorAll('[data-edit-product]').forEach(button => button.onclick = () => productForm(root, state.products.find(product => String(product.id) === button.dataset.editProduct)));
-            root.querySelectorAll('[data-archive-product]').forEach(button => button.onclick = async () => { const product = state.products.find(item => String(item.id) === button.dataset.archiveProduct); if (!product || !confirm(`Archiver « ${product.name} » ? Le journal des mouvements sera conservé.`)) return; try { await api(`/api/products/${encodeURIComponent(product.id)}`, { method: 'DELETE' }); toast('Produit archivé.'); await products(root); } catch (error) { toast(error.message); } });
         } catch (error) { root.innerHTML = `<div class="panel"><p class="error">${esc(error.message)}</p></div>`; }
     }
     async function productLabels(root, productList, initialIds = null) {
