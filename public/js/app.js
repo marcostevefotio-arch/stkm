@@ -2230,7 +2230,27 @@
     $('#notification-form').onsubmit = async e => { e.preventDefault(); const form = e.currentTarget, error = form.querySelector('.error'), data = Object.fromEntries(new FormData(form)); error.textContent = ''; try { await api('/api/notifications', { method: 'POST', body: JSON.stringify(data) }); form.reset(); $('#notification-recipient-field').hidden = true; form.hidden = true; toast('Notification envoyée.'); await refreshNotifications(); } catch (x) { error.textContent = x.message; } };
     $('#notification-load-more').onclick = async () => { try { await refreshNotifications(false); } catch (e) { toast(e.message); } };
     document.addEventListener('click', e => { if (!e.target.closest('.notification-wrap')) { $('#notifications-panel').hidden = true; $('#notifications-button').setAttribute('aria-expanded', 'false'); } });
-    const logout = () => { sessionStorage.removeItem('redams_token'); location.href = '/'; };
+    let loggingOut = false;
+    const logout = async () => {
+        if (loggingOut) return;
+        loggingOut = true;
+        let failed = false;
+        try {
+            const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 5000);
+            try {
+                const response = await fetch('/api/auth/logout', { method: 'POST', headers: H, signal: controller.signal });
+                if (!response.ok && response.status !== 401) throw Error('Enregistrement de la déconnexion impossible.');
+            } finally { clearTimeout(timer); }
+        } catch (error) {
+            failed = true;
+            console.warn('La déconnexion n’a pas pu être confirmée ; la session peut être comptée jusqu’à expiration.');
+            toast('Déconnexion non confirmée : la durée peut être comptée jusqu’à expiration.');
+        } finally {
+            sessionStorage.removeItem('redams_token');
+            if (failed) setTimeout(() => { location.href = '/'; }, 2000);
+            else location.href = '/';
+        }
+    };
     const alertIcons = { danger: '⛔', warning: '⚠️', info: 'ℹ️' };
     async function loadAlerts() {
         try {

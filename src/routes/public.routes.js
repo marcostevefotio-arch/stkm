@@ -1,7 +1,7 @@
 const router=require('express').Router();
 const db=require('../config/database');
 const bcrypt=require('bcryptjs');
-const jwt=require('jsonwebtoken');
+const sessionMonitor=require('../services/session-monitor.service');
 const {randomBytes}=require('crypto');
 const {MODULES,MODULE_KEYS,getPlanModules,getTermPrice,isIncludedModule,parseJson,withIncludedModules}=require('../config/pricing');
 const {DOCUMENTS:LEGAL_DOCUMENTS,loadLegalSettings}=require('../config/legal-documents');
@@ -208,7 +208,7 @@ router.post('/register',async(req,res,next)=>{
   );
   await connection.commit();connection.release();connection=null;
   const account=users[0];
-  const token=jwt.sign({sub:account.id,pv:Number(account.password_version||0)},process.env.JWT_SECRET,{expiresIn:process.env.JWT_EXPIRES_IN||'8h'});
+  const token=await sessionMonitor.issueToken(account);
   delete account.password_version;
   res.status(201).json({token,user:account,trialDays:TRIAL_DAYS,message:`Votre espace entreprise est créé. Votre période d’essai de ${TRIAL_DAYS} jours commence maintenant.`});
  }catch(error){

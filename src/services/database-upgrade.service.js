@@ -346,6 +346,152 @@ const migrations = [{
             await connection.execute(sql);
         }
     }
+},{
+    id: '2026112701_http_monitoring',
+    description: 'Ajouter le suivi HTTP limité aux métadonnées et ses agrégats quotidiens.',
+    definition: fs.readFileSync(path.join(__dirname, '../../database/schema.sql'), 'utf8').split(/;\s*(?:\r?\n|$)/).filter(value => /CREATE TABLE IF NOT EXISTS platform_http_(batches|events|daily) \(/.test(value)).join(';\n'),
+    async inspect(connection) {
+        const names = ['platform_http_batches', 'platform_http_events', 'platform_http_daily'];
+        const [tables] = await connection.execute("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('platform_http_batches','platform_http_events','platform_http_daily')");
+        const expected = {
+            platform_http_batches: { batch_id: 'char(36)', created_at: 'datetime(3)' },
+            platform_http_events: { id: 'bigint unsigned', organization_id: 'bigint unsigned', occurred_at: 'datetime(3)', method: 'varchar(10)', resource: 'varchar(32)', status: 'smallint unsigned', duration_ms: 'int unsigned' },
+            platform_http_daily: { day: 'date', organization_id: 'bigint unsigned', requests: 'bigint unsigned', successes: 'bigint unsigned', client_errors: 'bigint unsigned', server_errors: 'bigint unsigned', other: 'bigint unsigned', duration_total_ms: 'bigint unsigned' }
+        };
+        const primary = { platform_http_batches: ['batch_id'], platform_http_events: ['id'], platform_http_daily: ['day', 'organization_id'] };
+        const secondary = {
+            platform_http_batches: { idx_http_batches_created: ['created_at'] },
+            platform_http_events: { idx_http_events_date: ['occurred_at', 'id'], idx_http_events_org_date: ['organization_id', 'occurred_at', 'id'], idx_http_events_status_date: ['status', 'occurred_at'] },
+            platform_http_daily: { idx_http_daily_org_day: ['organization_id', 'day'] }
+        };
+        const steps = [];
+        for (const name of names) {
+            const table = tables.find(item => item.TABLE_NAME === name);
+            if (!table) { steps.push({ action: 'create_table', table: name, description: `Créer ${name}.` }); continue; }
+            if (String(table.ENGINE).toLowerCase() !== 'innodb') return { ready: false, reason: `Le moteur de ${name} est incompatible.`, steps: [] };
+            const [columns] = await connection.execute('SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', [name]);
+            if (columns.length !== Object.keys(expected[name]).length || columns.some(column =>
+                expected[name][column.COLUMN_NAME] !== String(column.COLUMN_TYPE).toLowerCase().replace(/\(\d+\)(?= unsigned)/g, '') || column.IS_NULLABLE !== 'NO')) {
+                return { ready: false, reason: `La structure de ${name} est incompatible.`, steps: [] };
+            }
+            if (name === 'platform_http_events' && !columns.find(column => column.COLUMN_NAME === 'id').EXTRA.includes('auto_increment')) {
+                return { ready: false, reason: `La clé de ${name} est incompatible.`, steps: [] };
+            }
+            const [indexes] = await connection.execute("SELECT COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX", [name]);
+            if (indexes.map(index => index.COLUMN_NAME).join(',') !== primary[name].join(',')) return { ready: false, reason: `La clé primaire de ${name} est incompatible.`, steps: [] };
+            const [otherIndexes] = await connection.execute("SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX,NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME<>'PRIMARY' ORDER BY INDEX_NAME,SEQ_IN_INDEX", [name]);
+            for (const [indexName, fields] of Object.entries(secondary[name])) {
+                const index = otherIndexes.filter(row => row.INDEX_NAME === indexName);
+                if (index.length !== fields.length || index.some((row, i) => row.COLUMN_NAME !== fields[i] || Number(row.NON_UNIQUE) !== 1)) return { ready: false, reason: `Un index de ${name} est absent ou incompatible.`, steps: [] };
+            }
+        }
+        return { ready: true, reason: null, steps };
+    },
+    async apply(connection, steps) {
+        const statements = this.definition.split(/;\s*(?:\r?\n|$)/);
+        for (const step of steps) {
+            if (step.action !== 'create_table' || !['platform_http_batches', 'platform_http_events', 'platform_http_daily'].includes(step.table)) throw Error('Étape de suivi HTTP invalide.');
+            const sql = statements.find(statement => statement.includes(`CREATE TABLE IF NOT EXISTS ${step.table} (`));
+            if (!sql) throw Error(`Définition ${step.table} introuvable.`);
+            await connection.execute(sql);
+        }
+    }
+},{
+    id: '2026112702_sql_monitoring',
+    description: 'Ajouter le suivi SQL limité aux métadonnées et ses agrégats quotidiens.',
+    definition: fs.readFileSync(path.join(__dirname, '../../database/schema.sql'), 'utf8').split(/;\s*(?:\r?\n|$)/).filter(value => /CREATE TABLE IF NOT EXISTS platform_sql_(batches|events|daily) \(/.test(value)).join(';\n'),
+    async inspect(connection) {
+        const names = ['platform_sql_batches', 'platform_sql_events', 'platform_sql_daily'];
+        const [tables] = await connection.execute("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('platform_sql_batches','platform_sql_events','platform_sql_daily')");
+        const expected = {
+            platform_sql_batches: { batch_id: 'char(36)', created_at: 'datetime(3)' },
+            platform_sql_events: { id: 'bigint unsigned', organization_id: 'bigint unsigned', occurred_at: 'datetime(3)', operation: 'varchar(12)', success: 'tinyint unsigned', error_code: 'varchar(40)', duration_ms: 'int unsigned' },
+            platform_sql_daily: { day: 'date', organization_id: 'bigint unsigned', requests: 'bigint unsigned', successes: 'bigint unsigned', errors: 'bigint unsigned', duration_total_ms: 'bigint unsigned' }
+        };
+        const primary = { platform_sql_batches: ['batch_id'], platform_sql_events: ['id'], platform_sql_daily: ['day', 'organization_id'] };
+        const secondary = {
+            platform_sql_batches: { idx_sql_batches_created: ['created_at'] },
+            platform_sql_events: { idx_sql_events_date: ['occurred_at', 'id'], idx_sql_events_org_date: ['organization_id', 'occurred_at', 'id'], idx_sql_events_success_date: ['success', 'occurred_at'] },
+            platform_sql_daily: { idx_sql_daily_org_day: ['organization_id', 'day'] }
+        };
+        const steps = [];
+        for (const name of names) {
+            const table = tables.find(item => item.TABLE_NAME === name);
+            if (!table) { steps.push({ action: 'create_table', table: name, description: `Créer ${name}.` }); continue; }
+            if (String(table.ENGINE).toLowerCase() !== 'innodb') return { ready: false, reason: `Le moteur de ${name} est incompatible.`, steps: [] };
+            const [columns] = await connection.execute('SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', [name]);
+            if (columns.length !== Object.keys(expected[name]).length || columns.some(column =>
+                expected[name][column.COLUMN_NAME] !== String(column.COLUMN_TYPE).toLowerCase().replace(/\(\d+\)(?= unsigned)/g, '') || column.IS_NULLABLE !== 'NO')) {
+                return { ready: false, reason: `La structure de ${name} est incompatible.`, steps: [] };
+            }
+            if (name === 'platform_sql_events' && !columns.find(column => column.COLUMN_NAME === 'id').EXTRA.includes('auto_increment')) {
+                return { ready: false, reason: `La clé de ${name} est incompatible.`, steps: [] };
+            }
+            const [indexes] = await connection.execute("SELECT COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX", [name]);
+            if (indexes.map(index => index.COLUMN_NAME).join(',') !== primary[name].join(',')) return { ready: false, reason: `La clé primaire de ${name} est incompatible.`, steps: [] };
+            const [otherIndexes] = await connection.execute("SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX,NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME<>'PRIMARY' ORDER BY INDEX_NAME,SEQ_IN_INDEX", [name]);
+            for (const [indexName, fields] of Object.entries(secondary[name])) {
+                const index = otherIndexes.filter(row => row.INDEX_NAME === indexName);
+                if (index.length !== fields.length || index.some((row, i) => row.COLUMN_NAME !== fields[i] || Number(row.NON_UNIQUE) !== 1)) return { ready: false, reason: `Un index de ${name} est absent ou incompatible.`, steps: [] };
+            }
+        }
+        return { ready: true, reason: null, steps };
+    },
+    async apply(connection, steps) {
+        const statements = this.definition.split(/;\s*(?:\r?\n|$)/);
+        for (const step of steps) {
+            if (step.action !== 'create_table' || !['platform_sql_batches', 'platform_sql_events', 'platform_sql_daily'].includes(step.table)) throw Error('Étape de suivi SQL invalide.');
+            const sql = statements.find(statement => statement.includes(`CREATE TABLE IF NOT EXISTS ${step.table} (`));
+            if (!sql) throw Error(`Définition ${step.table} introuvable.`);
+            await connection.execute(sql);
+        }
+    }
+},{
+    id: '2026112703_user_session_monitoring',
+    description: 'Ajouter le suivi des connexions utilisateur et ses agrégats quotidiens.',
+    definition: fs.readFileSync(path.join(__dirname, '../../database/schema.sql'), 'utf8').split(/;\s*(?:\r?\n|$)/).filter(value => /CREATE TABLE IF NOT EXISTS platform_user_session(s|_daily) \(/.test(value)).join(';\n'),
+    async inspect(connection) {
+        const names = ['platform_user_sessions', 'platform_user_session_daily'];
+        const [tables] = await connection.execute("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('platform_user_sessions','platform_user_session_daily')");
+        const expected = {
+            platform_user_sessions: { session_id: 'char(36)', organization_id: 'bigint unsigned', user_id: 'bigint unsigned', started_at: 'datetime(3)', expires_at: 'datetime(3)', ended_at: 'datetime(3)' },
+            platform_user_session_daily: { day: 'date', organization_id: 'bigint unsigned', logins: 'bigint unsigned', completed: 'bigint unsigned', duration_total_ms: 'bigint unsigned', last_login_at: 'datetime(3)' }
+        };
+        const primary = { platform_user_sessions: ['session_id'], platform_user_session_daily: ['day', 'organization_id'] };
+        const secondary = {
+            platform_user_sessions: { idx_user_sessions_expiry: ['ended_at', 'expires_at'], idx_user_sessions_start: ['started_at'], idx_user_sessions_org_start: ['organization_id', 'started_at'] },
+            platform_user_session_daily: { idx_user_session_daily_org_day: ['organization_id', 'day'] }
+        };
+        const steps = [];
+        for (const name of names) {
+            const table = tables.find(item => item.TABLE_NAME === name);
+            if (!table) { steps.push({ action: 'create_table', table: name, description: `Créer ${name}.` }); continue; }
+            if (String(table.ENGINE).toLowerCase() !== 'innodb') return { ready: false, reason: `Le moteur de ${name} est incompatible.`, steps: [] };
+            const [columns] = await connection.execute('SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?', [name]);
+            if (columns.length !== Object.keys(expected[name]).length || columns.some(column =>
+                expected[name][column.COLUMN_NAME] !== String(column.COLUMN_TYPE).toLowerCase().replace(/\(\d+\)(?= unsigned)/g, '') ||
+                column.IS_NULLABLE !== (name === 'platform_user_sessions' && column.COLUMN_NAME === 'ended_at' ? 'YES' : 'NO'))) {
+                return { ready: false, reason: `La structure de ${name} est incompatible.`, steps: [] };
+            }
+            const [indexes] = await connection.execute("SELECT COLUMN_NAME,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX", [name]);
+            if (indexes.map(index => index.COLUMN_NAME).join(',') !== primary[name].join(',')) return { ready: false, reason: `La clé primaire de ${name} est incompatible.`, steps: [] };
+            const [otherIndexes] = await connection.execute("SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX,NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME<>'PRIMARY' ORDER BY INDEX_NAME,SEQ_IN_INDEX", [name]);
+            for (const [indexName, fields] of Object.entries(secondary[name])) {
+                const index = otherIndexes.filter(row => row.INDEX_NAME === indexName);
+                if (index.length !== fields.length || index.some((row, i) => row.COLUMN_NAME !== fields[i] || Number(row.NON_UNIQUE) !== 1)) return { ready: false, reason: `Un index de ${name} est absent ou incompatible.`, steps: [] };
+            }
+        }
+        return { ready: true, reason: null, steps };
+    },
+    async apply(connection, steps) {
+        const statements = this.definition.split(/;\s*(?:\r?\n|$)/);
+        for (const step of steps) {
+            if (step.action !== 'create_table' || !['platform_user_sessions', 'platform_user_session_daily'].includes(step.table)) throw Error('Étape de suivi des sessions invalide.');
+            const sql = statements.find(statement => statement.includes(`CREATE TABLE IF NOT EXISTS ${step.table} (`));
+            if (!sql) throw Error(`Définition ${step.table} introuvable.`);
+            await connection.execute(sql);
+        }
+    }
 }].map(migration => ({
     ...migration,
     checksum: crypto.createHash('sha256')

@@ -36,10 +36,75 @@ function fakeConnection({ history = [], events = [] } = {}) {
 test('database migration status previews additive changes without applying them', async () => {
     const connection = fakeConnection();
     const status = await getStatus(connection);
-    assert.equal(status.items.length, 10);
+    assert.equal(status.items.length, 13);
     assert.equal(status.items[0].status, 'pending');
     assert.deepEqual(status.items[0].steps.map(step => step.action), ['add_column', 'add_foreign_key']);
     assert.equal(connection.events.some(sql => sql.startsWith('ALTER TABLE')), false);
+});
+
+test('session monitoring migration requires a backup and creates only its tables', async () => {
+    const connection = fakeConnection();
+    const migration = (await getStatus(connection)).items.find(item => item.id === '2026112703_user_session_monitoring');
+    assert.equal(migration.status, 'pending');
+    assert.equal(migration.steps.length, 2);
+    await runMigration({ migrationId: migration.id, staffId: 1, reviewed: true,
+        connectionPool: { getConnection: async () => connection },
+        backup: async () => { connection.events.push('BACKUP_VERIFIED'); return { filename: 'backup.sql', size: 12 }; }
+    });
+    for (const name of ['platform_user_sessions', 'platform_user_session_daily']) {
+        const sql = connection.events.find(event => typeof event === 'string' && event.includes(`CREATE TABLE IF NOT EXISTS ${name} (`));
+        assert.ok(sql);
+        assert.ok(connection.events.indexOf(sql) > connection.events.indexOf('BACKUP_VERIFIED'));
+    }
+});
+
+test('SQL monitoring migration creates its tables only after a backup', async () => {
+    const connection = fakeConnection();
+    const migration = (await getStatus(connection)).items.find(item => item.id === '2026112702_sql_monitoring');
+    assert.equal(migration.status, 'pending');
+    assert.equal(migration.steps.length, 3);
+    await runMigration({ migrationId: migration.id, staffId: 1, reviewed: true,
+        connectionPool: { getConnection: async () => connection },
+        backup: async () => { connection.events.push('BACKUP_VERIFIED'); return { filename: 'backup.sql', size: 12 }; }
+    });
+    for (const name of ['platform_sql_batches', 'platform_sql_events', 'platform_sql_daily']) {
+        const sql = connection.events.find(event => typeof event === 'string' && event.includes(`CREATE TABLE IF NOT EXISTS ${name} (`));
+        assert.ok(sql);
+        assert.ok(connection.events.indexOf(sql) > connection.events.indexOf('BACKUP_VERIFIED'));
+    }
+});
+
+test('SQL monitoring migration blocks an incompatible existing index', async () => {
+    const connection = fakeConnection(), execute = connection.execute.bind(connection);
+    connection.execute = async (sql, values) => {
+        if (sql.includes("TABLE_NAME IN ('platform_sql_batches'")) return [[{ TABLE_NAME: 'platform_sql_batches', ENGINE: 'InnoDB' }], []];
+        if (sql.includes('information_schema.COLUMNS') && values?.[0] === 'platform_sql_batches') return [[
+            { COLUMN_NAME: 'batch_id', COLUMN_TYPE: 'char(36)', IS_NULLABLE: 'NO', EXTRA: '' },
+            { COLUMN_NAME: 'created_at', COLUMN_TYPE: 'datetime(3)', IS_NULLABLE: 'NO', EXTRA: '' }
+        ], []];
+        if (sql.includes("INDEX_NAME='PRIMARY'") && values?.[0] === 'platform_sql_batches') return [[{ COLUMN_NAME: 'batch_id' }], []];
+        if (sql.includes("INDEX_NAME<>'PRIMARY'") && values?.[0] === 'platform_sql_batches') return [[], []];
+        return execute(sql, values);
+    };
+    const migration = (await getStatus(connection)).items.find(item => item.id === '2026112702_sql_monitoring');
+    assert.equal(migration.status, 'blocked');
+    assert.match(migration.reason, /index/);
+});
+
+test('HTTP monitoring migration creates its tables only after a backup', async () => {
+    const connection = fakeConnection();
+    const migration = (await getStatus(connection)).items.find(item => item.id === '2026112701_http_monitoring');
+    assert.equal(migration.status, 'pending');
+    assert.equal(migration.steps.length, 3);
+    await runMigration({ migrationId: migration.id, staffId: 1, reviewed: true,
+        connectionPool: { getConnection: async () => connection },
+        backup: async () => { connection.events.push('BACKUP_VERIFIED'); return { filename: 'backup.sql', size: 12 }; }
+    });
+    for (const name of ['platform_http_batches', 'platform_http_events', 'platform_http_daily']) {
+        const sql = connection.events.find(event => typeof event === 'string' && event.includes(`CREATE TABLE IF NOT EXISTS ${name} (`));
+        assert.ok(sql);
+        assert.ok(connection.events.indexOf(sql) > connection.events.indexOf('BACKUP_VERIFIED'));
+    }
 });
 
 test('database logo migration adds nullable MIME and binary columns after backup', async () => {

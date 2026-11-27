@@ -40,6 +40,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid #0f3d5e33;border-color
 .sp-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px}
 .sp-toolbar input,.sp-toolbar select{width:auto;min-width:170px}.sp-toolbar .grow{flex:1}
 .sp-table-wrap{overflow-x:auto}
+.sp-monitor-chart{height:120px;display:flex;align-items:flex-end;gap:2px;overflow-x:auto;margin:12px 0}
+.sp-monitor-chart span{flex:1 0 3px;max-width:28px;background:#16587f;border-radius:3px 3px 0 0}
 table{width:100%;border-collapse:collapse}
 th,td{padding:10px 12px;border-bottom:1px solid var(--sp-line);text-align:left;font-size:13px;vertical-align:middle}
 th{font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--sp-muted)}

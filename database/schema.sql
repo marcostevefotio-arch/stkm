@@ -509,6 +509,56 @@ CREATE TABLE IF NOT EXISTS tenant_traffic_daily (
  PRIMARY KEY(organization_id,day), KEY idx_traffic_day(day)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS platform_http_batches (
+ batch_id CHAR(36) PRIMARY KEY, created_at DATETIME(3) NOT NULL,
+ KEY idx_http_batches_created(created_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS platform_http_events (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, organization_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ occurred_at DATETIME(3) NOT NULL, method VARCHAR(10) NOT NULL, resource VARCHAR(32) NOT NULL,
+ status SMALLINT UNSIGNED NOT NULL, duration_ms INT UNSIGNED NOT NULL,
+ KEY idx_http_events_date(occurred_at,id), KEY idx_http_events_org_date(organization_id,occurred_at,id),
+ KEY idx_http_events_status_date(status,occurred_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS platform_http_daily (
+ day DATE NOT NULL, organization_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ requests BIGINT UNSIGNED NOT NULL DEFAULT 0, successes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ client_errors BIGINT UNSIGNED NOT NULL DEFAULT 0, server_errors BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ other BIGINT UNSIGNED NOT NULL DEFAULT 0, duration_total_ms BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ PRIMARY KEY(day,organization_id), KEY idx_http_daily_org_day(organization_id,day)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS platform_sql_batches (
+ batch_id CHAR(36) PRIMARY KEY, created_at DATETIME(3) NOT NULL,
+ KEY idx_sql_batches_created(created_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS platform_sql_events (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, organization_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ occurred_at DATETIME(3) NOT NULL, operation VARCHAR(12) NOT NULL, success TINYINT UNSIGNED NOT NULL,
+ error_code VARCHAR(40) NOT NULL, duration_ms INT UNSIGNED NOT NULL,
+ KEY idx_sql_events_date(occurred_at,id), KEY idx_sql_events_org_date(organization_id,occurred_at,id),
+ KEY idx_sql_events_success_date(success,occurred_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS platform_sql_daily (
+ day DATE NOT NULL, organization_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ requests BIGINT UNSIGNED NOT NULL DEFAULT 0, successes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ errors BIGINT UNSIGNED NOT NULL DEFAULT 0, duration_total_ms BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ PRIMARY KEY(day,organization_id), KEY idx_sql_daily_org_day(organization_id,day)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS platform_user_sessions (
+ session_id CHAR(36) PRIMARY KEY, organization_id BIGINT UNSIGNED NOT NULL, user_id BIGINT UNSIGNED NOT NULL,
+ started_at DATETIME(3) NOT NULL, expires_at DATETIME(3) NOT NULL, ended_at DATETIME(3) NULL,
+ KEY idx_user_sessions_expiry(ended_at,expires_at), KEY idx_user_sessions_start(started_at),
+ KEY idx_user_sessions_org_start(organization_id,started_at)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS platform_user_session_daily (
+ day DATE NOT NULL, organization_id BIGINT UNSIGNED NOT NULL,
+ logins BIGINT UNSIGNED NOT NULL DEFAULT 0, completed BIGINT UNSIGNED NOT NULL DEFAULT 0,
+ duration_total_ms BIGINT UNSIGNED NOT NULL DEFAULT 0, last_login_at DATETIME(3) NOT NULL,
+ PRIMARY KEY(day,organization_id), KEY idx_user_session_daily_org_day(organization_id,day)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS tenant_backups (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, organization_id BIGINT UNSIGNED NOT NULL,
  reason ENUM('daily','manual','before_reset','before_restore') NOT NULL,

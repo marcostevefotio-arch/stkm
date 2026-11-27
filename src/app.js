@@ -1,5 +1,7 @@
 require('dotenv').config(); const express = require('express'), helmet = require('helmet'), compression = require('compression'), cors = require('cors'), rateLimit = require('./middleware/rate-limit'), path = require('path');
 const { authenticate } = require('./middleware/auth'), tenant = require('./middleware/tenant'), { requireFeature } = require('./middleware/plan-access'); const app = express();
+app.use(require('./services/http-monitor.service').middleware);
+app.use(require('./config/database').sqlMonitor.middleware);
 app.use(
     helmet({
         hsts: false,

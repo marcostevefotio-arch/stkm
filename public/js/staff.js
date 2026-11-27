@@ -99,6 +99,160 @@
         return load;
     }
 
+    function mountMonitoring(root, clientSource, getPeriod, kind) {
+        const isSql = kind === 'sql', label = isSql ? 'SQL' : 'HTTP';
+        root.innerHTML = `<div class="sp-panel"><h3>Suivi ${label}</h3>
+            <p class="sp-muted">${isSql ? 'Opérations de base émises par le pool REDAMS, enregistrées après leur fin. Le texte SQL et les paramètres ne sont jamais enregistrés ; les écritures des collecteurs sont exclues.' : 'Requêtes reçues par REDAMS, enregistrées après leur fin. Les pages et les requêtes du portail, y compris ce suivi, sont incluses.'} Le détail est conservé 30 jours et les agrégats quotidiens 365 jours ; les données antérieures à l’activation ne sont pas reconstituées.</p>
+            <div class="sp-toolbar"><label>Client ${label}<select data-http-client><option value="">Tous les clients</option><option value="unidentified">Client non identifié</option></select></label>
+            <label>Échelle du graphique<select data-http-scale><option value="second">Secondes · dernière minute</option><option value="minute" selected>Minutes · dernière heure</option><option value="hour">Heures · dernières 60 heures</option></select></label>
+            <button type="button" class="sp-btn secondary" data-http-refresh>Actualiser</button></div>
+            <p class="sp-muted" data-http-health></p><p class="sp-error" data-http-live-error role="alert"></p><div data-http-live></div></div>
+            <div class="sp-panel"><h3>Historique ${label} et erreurs</h3>            <p class="sp-muted">La période et le client sont repris lorsque le rapport ci-dessus est appliqué ; le client ${label} peut ensuite être changé séparément. Les dates et heures du suivi ${label} sont en UTC. Les propositions sont indicatives et ne remplacent pas un diagnostic.</p>
+            <p class="sp-error" data-http-history-error role="alert"></p><div data-http-history></div>
+            <label>Résultat<select data-http-outcome><option value="all">Tous</option><option value="success">${isSql ? 'Succès' : 'Succès 2xx'}</option><option value="error">${isSql ? 'Échecs' : 'Erreurs 4xx et 5xx'}</option>${isSql ? '' : '<option value="other">Autres réponses</option>'}</select></label>
+            <div class="sp-table-wrap"><table><thead><tr><th>Heure UTC</th><th>Client</th><th>${isSql ? 'Opération' : 'Méthode / module'}</th><th>${isSql ? 'Résultat / code' : 'Statut'}</th><th>Durée</th><th>Suggestion</th></tr></thead><tbody data-http-events></tbody></table></div><div class="sp-pager" data-http-pager></div></div>`;
+        const client = root.querySelector('[data-http-client]'), scale = root.querySelector('[data-http-scale]'), outcome = root.querySelector('[data-http-outcome]');
+        const liveError = root.querySelector('[data-http-live-error]'), historyError = root.querySelector('[data-http-history-error]');
+        let enabled = false, offset = 0, liveId = 0, historyId = 0;
+        const syncClients = () => {
+            const selected = client.value, previous = [...client.options].find(option => option.value === selected);
+            client.innerHTML = '<option value="">Tous les clients</option><option value="unidentified">Client non identifié</option>' +
+                (selected && selected !== 'unidentified' && ![...clientSource.options].some(option => option.value === selected) && previous ? `<option value="${esc(selected)}">${esc(previous.textContent)}</option>` : '') +
+                [...clientSource.options].filter(option => option.value).map(option => `<option value="${esc(option.value)}">${esc(option.textContent)}</option>`).join('');
+            client.value = selected;
+        };
+        async function loadLive() {
+            if (!enabled) return;
+            const id = ++liveId;
+            try {
+                const data = await api(`/monitoring/${kind}/live?${new URLSearchParams({ client: client.value, granularity: scale.value })}`);
+                if (!root.isConnected || id !== liveId) return;
+                liveError.textContent = '';
+                const h = data.health, warnings = [];
+                if (h.last_error) warnings.push(`écriture en échec (${h.last_error})`);
+                if (h.cleanup_error || h.cleanup_backlog) warnings.push('suppression des données expirées en retard');
+                if (h.dropped) warnings.push(`${h.dropped} événement(s) perdu(s) sur ce processus`);
+                root.querySelector('[data-http-health]').textContent = `Collecteur de ce processus : ${h.buffered} événement(s) en attente${isSql ? ` ; ${h.in_flight} opération(s) en cours` : ''}${h.last_flush ? ` ; dernier enregistrement ${dateTime(h.last_flush)}` : ' ; aucun lot enregistré'}${warnings.length ? ` ; attention : ${warnings.join(', ')}` : ''}. Les interruptions du serveur peuvent entraîner des pertes.`;
+                const step = data.granularity === 'second' ? 1000 : data.granularity === 'minute' ? 60000 : 3600000;
+                const buckets = new Map(data.series.map(row => [Date.parse(`${row.bucket.replace(' ', 'T')}Z`), row]));
+                const serverTime = Date.parse(data.server_now);
+                if (!Number.isFinite(serverTime)) throw Error('Heure du serveur invalide.');
+                const end = Math.floor(serverTime / step) * step;
+                const points = Array.from({ length: 60 }, (_, index) => {
+                    const time = end - (59 - index) * step, row = buckets.get(time);
+                    return { time, requests: Number(row?.requests || 0), errors: Number(row?.errors || 0) };
+                });
+                const max = Math.max(1, ...points.map(point => point.requests));
+                const totals = data.totals;
+                root.querySelector('[data-http-live]').innerHTML = `<div class="sp-cards"><div class="sp-card"><small>${isSql ? 'Opérations terminées' : 'Requêtes terminées'}</small><b>${esc(totals.requests)}</b><span>fenêtre de collecte sélectionnée</span></div><div class="sp-card"><small>${isSql ? 'Succès' : 'Succès 2xx'}</small><b>${esc(totals.successes)}</b></div><div class="sp-card"><small>${isSql ? 'Échecs' : 'Erreurs 4xx / 5xx'}</small><b>${esc(totals.errors)}</b></div>${isSql ? '' : `<div class="sp-card"><small>Autres réponses</small><b>${esc(totals.other)}</b></div>`}<div class="sp-card"><small>Durée moyenne</small><b>${totals.average_ms === null ? '—' : `${Number(totals.average_ms).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ms`}</b></div></div>
+                    <p class="sp-muted">Histogramme et totaux des 60 derniers intervalles, l’intervalle courant inclus. Actualisation toutes les 5 secondes, avec écriture par lots.</p>
+                    <div class="sp-monitor-chart" role="img" aria-label="Requêtes ${label} par intervalle, UTC">${points.map(point => `<span title="${esc(new Date(point.time).toISOString())} : ${point.requests} requêtes, ${point.errors} erreurs" style="height:${point.requests ? Math.max(1, point.requests / max * 100) : 0}%"></span>`).join('')}</div>`;
+            } catch (error) {
+                if (root.isConnected && id === liveId) liveError.textContent = `${error.message} Les données ${label} peuvent être périmées.`;
+            }
+        }
+        async function loadHistory() {
+            if (!enabled) return;
+            const id = ++historyId, period = getPeriod();
+            const params = { start: period.get('start'), end: period.get('end'), client: client.value };
+            try {
+                const [daily, events] = await Promise.all([
+                    api(`/monitoring/${kind}/daily?${new URLSearchParams(params)}`),
+                    api(`/monitoring/${kind}/events?${new URLSearchParams({ ...params, outcome: outcome.value, offset })}`)
+                ]);
+                if (!root.isConnected || id !== historyId) return;
+                historyError.textContent = '';
+                const total = daily.items.reduce((sum, row) => sum + Number(row.requests), 0);
+                const successes = daily.items.reduce((sum, row) => sum + Number(row.successes), 0);
+                const errors = daily.items.reduce((sum, row) => sum + (isSql ? Number(row.errors) : Number(row.client_errors) + Number(row.server_errors)), 0);
+                const other = isSql ? 0 : daily.items.reduce((sum, row) => sum + Number(row.other), 0);
+                const duration = daily.items.reduce((sum, row) => sum + Number(row.duration_total_ms), 0);
+                root.querySelector('[data-http-history]').innerHTML = `<p>${total.toLocaleString('fr-FR')} ${isSql ? 'opérations' : 'requêtes'} terminées · ${successes.toLocaleString('fr-FR')} succès${isSql ? '' : ' 2xx'} · ${errors.toLocaleString('fr-FR')} erreurs${isSql ? '' : ` · ${other.toLocaleString('fr-FR')} autres réponses`} · durée moyenne ${total ? `${(duration / total).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ms` : '—'}.</p>`;
+                root.querySelector('[data-http-events]').innerHTML = events.items.map(event => `<tr><td>${esc(event.occurred_at)}</td><td>${Number(event.organization_id) === 0 ? 'Client non identifié' : esc(event.organization_name || `Client #${event.organization_id}`)}</td><td>${isSql ? esc(event.operation) : `${esc(event.method)} · ${esc(event.resource)}`}</td><td>${isSql ? (Number(event.success) ? 'Succès' : `Échec · ${esc(event.error_code)}`) : `${esc(event.status)}${Number(event.status) === 499 ? ' · connexion interrompue' : ''}`}</td><td>${esc(event.duration_ms)} ms</td><td>${esc(event.recommendation || '—')}</td></tr>`).join('') || '<tr><td colspan="6" class="sp-muted">Aucun événement conservé pour cette sélection.</td></tr>';
+                const paging = { total: events.total, offset: events.offset, limit: events.limit };
+                pager(root.querySelector('[data-http-pager]'), paging, () => { offset = paging.offset; loadHistory(); });
+            } catch (error) {
+                if (root.isConnected && id === historyId) historyError.textContent = `${error.message} Les données affichées peuvent être périmées.`;
+            }
+        }
+        async function start() {
+            try {
+                const health = await api(`/monitoring/${kind}/status`);
+                if (!root.isConnected) return;
+                enabled = health.enabled;
+                if (!enabled) {
+                    root.querySelector('[data-http-health]').textContent = `Suivi désactivé : appliquez la migration puis activez MONITORING_${label}_ENABLED.`;
+                    return;
+                }
+                await Promise.all([loadLive(), loadHistory()]);
+            } catch (error) { if (root.isConnected) liveError.textContent = error.message; }
+        }
+        syncClients();
+        client.onchange = () => { offset = 0; loadLive(); loadHistory(); };
+        scale.onchange = loadLive;
+        outcome.onchange = () => { offset = 0; loadHistory(); };
+        root.querySelector('[data-http-refresh]').onclick = () => { if (enabled) { loadLive(); loadHistory(); } else start(); };
+        start();
+        let tick = 0;
+        const timer = setInterval(() => {
+            if (!root.isConnected || !sessionStorage.getItem(TOKEN_KEY)) { clearInterval(timer); return; }
+            if (!document.hidden) { loadLive(); tick += 1; if (tick % 6 === 0) loadHistory(); }
+        }, 5000);
+        return { syncClients, applyClient: value => { client.value = value; offset = 0; loadLive(); loadHistory(); } };
+    }
+
+    function mountSessions(root, getPeriod) {
+        root.innerHTML = `<div class="sp-panel"><h3>Connexions utilisateur</h3>
+            <p class="sp-muted">Connexions commencées pendant la période et pour le client du rapport. La durée va de la connexion à la déconnexion explicite ou, à défaut, à l’expiration du jeton. Les sessions ouvertes ne prouvent pas que l’utilisateur est actif. Actualisation toutes les 30 secondes.</p>
+            <button type="button" class="sp-btn secondary" data-session-refresh>Actualiser</button>
+            <p class="sp-muted" data-session-health></p><p class="sp-error" data-session-error role="alert"></p><div data-session-result></div></div>`;
+        let enabled = false, requestId = 0;
+        const error = root.querySelector('[data-session-error]');
+        async function load() {
+            if (!enabled) return;
+            const id = ++requestId;
+            try {
+                const data = await api(`/monitoring/sessions/report?${getPeriod()}`);
+                if (!root.isConnected || id !== requestId) return;
+                error.textContent = '';
+                const health = data.health, warnings = [];
+                if (health.failed_writes) warnings.push(`${health.failed_writes} incident(s) d’enregistrement sur ce processus, données éventuellement incomplètes`);
+                if (health.cleanup_error || health.cleanup_backlog) warnings.push('expiration ou suppression des données en retard');
+                root.querySelector('[data-session-health]').textContent = warnings.length ? `Attention : ${warnings.join(' ; ')}.` : 'Suivi actif sur ce processus.';
+                const completed = Number(data.completed), duration = Number(data.duration_total_ms);
+                const average = completed ? `${(duration / completed / 60000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} min` : '—';
+                root.querySelector('[data-session-result]').innerHTML = `<div class="sp-cards">
+                    <div class="sp-card"><small>Connexions</small><b>${esc(data.logins)}</b><span>sur la période</span></div>
+                    <div class="sp-card"><small>Sessions terminées</small><b>${esc(data.completed)}</b></div>
+                    <div class="sp-card"><small>Sessions non terminées</small><b>${esc(data.ongoing)}</b></div>
+                    <div class="sp-card"><small>Durée cumulée terminée</small><b>${esc((duration / 3600000).toLocaleString('fr-FR', { maximumFractionDigits: 1 }))} h</b></div>
+                    <div class="sp-card"><small>Durée moyenne terminée</small><b>${esc(average)}</b></div>
+                    <div class="sp-card"><small>Dernière connexion UTC</small><b>${esc(data.last_login_at || '—')}</b></div></div>`;
+            } catch (reason) {
+                if (root.isConnected && id === requestId) error.textContent = `${reason.message} Les données affichées peuvent être périmées.`;
+            }
+        }
+        async function start() {
+            try {
+                const health = await api('/monitoring/sessions/status');
+                if (!root.isConnected) return;
+                enabled = health.enabled;
+                if (!enabled) {
+                    root.querySelector('[data-session-health]').textContent = 'Suivi désactivé : appliquez la migration puis activez MONITORING_SESSIONS_ENABLED.';
+                    return;
+                }
+                await load();
+            } catch (reason) { if (root.isConnected) error.textContent = reason.message; }
+        }
+        root.querySelector('[data-session-refresh]').onclick = () => enabled ? load() : start();
+        start();
+        const timer = setInterval(() => {
+            if (!root.isConnected || !sessionStorage.getItem(TOKEN_KEY)) { clearInterval(timer); return; }
+            if (!document.hidden) load();
+        }, 30000);
+        return { load };
+    }
+
     const pages = {
         async dashboard(root) {
             const d = await api('/overview');
@@ -135,6 +289,87 @@
             root.querySelector('[data-refresh]').onclick = event => run(event.currentTarget, () => load(true));
             body.addEventListener('click', event => { const row = event.target.closest('[data-id]'); if (row) analyticsDetail(row.dataset.id); });
             await load();
+        },
+
+        async monitoring(root) {
+            const today = new Date();
+            const localDate = value => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+            root.innerHTML = `<div class="sp-panel"><h3>Rapport d’activité existant</h3>
+                <p class="sp-muted">Les indicateurs métier et l’ancien compteur quotidien utilisent les données déjà disponibles. Les suivis HTTP, SQL et des connexions sont présentés séparément ci-dessous.</p>
+                <form data-monitoring-form><div class="sp-toolbar">
+                <label>Rechercher un client<input type="search" data-client-search placeholder="Nom du client"><small>50 premiers résultats ; précisez le nom si nécessaire.</small></label>
+                <label>Client<select name="client"><option value="">Tous les clients</option></select></label>
+                <label>Du<input type="date" name="start" required></label><label>Au<input type="date" name="end" required></label>
+                <button class="sp-btn" type="submit">Appliquer</button></div>
+                <div class="sp-actions"><button class="sp-btn secondary small" type="button" data-period="day">Aujourd’hui</button><button class="sp-btn secondary small" type="button" data-period="week">Cette semaine</button><button class="sp-btn secondary small" type="button" data-period="month">Ce mois</button><button class="sp-btn secondary small" type="button" data-period="year">Cette année</button></div></form>
+                <p class="sp-muted" data-monitoring-update></p>                <p class="sp-error" data-monitoring-error role="alert"></p></div><div data-http-monitor></div><div data-sql-monitor></div><div data-session-monitor></div><div data-monitoring-result><p class="sp-muted">Chargement…</p></div>`;
+            const form = root.querySelector('[data-monitoring-form]'), result = root.querySelector('[data-monitoring-result]'), error = root.querySelector('[data-monitoring-error]');
+            const search = root.querySelector('[data-client-search]'), client = form.elements.client;
+            form.elements.start.value = localDate(new Date(today.getFullYear(), today.getMonth(), 1));
+            form.elements.end.value = localDate(today);
+            let applied = new URLSearchParams(new FormData(form)), requestId = 0, clientRequestId = 0, searchTimer, hasData = false;
+            const monitors = ['http', 'sql'].map(kind => mountMonitoring(root.querySelector(`[data-${kind}-monitor]`), client, () => applied, kind));
+            const sessions = mountSessions(root.querySelector('[data-session-monitor]'), () => applied);
+            async function loadClients() {
+                const id = ++clientRequestId, selected = client.value;
+                const data = await api(`/monitoring/clients?${new URLSearchParams({ q: search.value })}`);
+                if (!root.isConnected || id !== clientRequestId) return;
+                const previous = [...client.options].find(option => option.value === selected);
+                client.innerHTML = '<option value="">Tous les clients</option>' +
+                    (selected && !data.items.some(item => String(item.id) === selected) && previous ? `<option value="${esc(selected)}">${esc(previous.textContent)}</option>` : '') +
+                    data.items.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('');
+                client.value = selected;
+                monitors.forEach(monitor => monitor.syncClients());
+            }
+            const movementLabels = { sale: 'Vente', income: 'Entrée', expense: 'Sortie', refund: 'Remboursement' };
+            const exactMoney = (value, currency) => {
+                const match = String(value).match(/^(-?)(\d+)(?:\.(\d+))?$/);
+                if (!match) throw Error('Montant du rapport invalide.');
+                return `${match[1]}${BigInt(match[2]).toLocaleString('fr-FR')}${match[3] ? `,${match[3]}` : ''} ${esc(currency)}`;
+            };
+            const amountRows = (items, countField) => items.map(item => `<tr><td>${esc(item.currency)}</td><td>${esc(movementLabels[item.movement_type] || item.movement_type || '—')}</td><td>${esc(item[countField])}</td><td>${exactMoney(item.total, item.currency)}</td></tr>`).join('') || '<tr><td colspan="4" class="sp-muted">Aucune donnée sur cette période.</td></tr>';
+            function draw(data) {
+                const traffic = data.traffic, total = traffic.reduce((sum, row) => sum + Number(row.requests), 0);
+                const errors = traffic.reduce((sum, row) => sum + Number(row.client_errors) + Number(row.server_errors), 0);
+                const max = Math.max(1, ...traffic.map(row => Number(row.requests)));
+                const card = (title, value, note) => `<div class="sp-card"><small>${esc(title)}</small><b>${esc(value)}</b><span>${esc(note)}</span></div>`;
+                const section = (title, rows) => `<div class="sp-panel"><h3>${title}</h3><div class="sp-table-wrap"><table><thead><tr><th>Devise actuelle</th><th>Type</th><th>Nombre</th><th>Montant</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+                result.innerHTML = `<div class="sp-cards">${card('Requêtes enregistrées', total.toLocaleString('fr-FR'), 'trafic quotidien existant')}${card('Réponses 4xx et 5xx', errors.toLocaleString('fr-FR'), 'sur les requêtes enregistrées')}${card('Produits actifs', data.stock.products, 'état actuel')}${card('Sous le seuil', data.stock.low_stock, 'état actuel')}${card('Utilisateurs actifs', data.users.active, `${data.users.total} comptes actuellement`)}</div>
+                    <div class="sp-panel"><h3>Trafic quotidien enregistré</h3><div class="sp-monitor-chart" role="img" aria-label="Histogramme du nombre de requêtes par jour">${traffic.map(row => `<span title="${esc(row.day)} : ${esc(row.requests)} requêtes" style="height:${Math.max(1, Number(row.requests) / max * 100)}%"></span>`).join('')}</div>
+                    <div class="sp-table-wrap"><table><thead><tr><th>Jour</th><th>Requêtes</th><th>Erreurs client 4xx</th><th>Erreurs serveur 5xx</th></tr></thead><tbody>${traffic.map(row => `<tr><td>${esc(row.day)}</td><td>${esc(row.requests)}</td><td>${esc(row.client_errors)}</td><td>${esc(row.server_errors)}</td></tr>`).join('') || '<tr><td colspan="4" class="sp-muted">Aucun trafic enregistré.</td></tr>'}</tbody></table></div></div>
+                    ${section('Ventes facturées hors annulations', amountRows(data.sales, 'invoice_count'))}
+                    ${section('Paiements enregistrés', amountRows(data.payments, 'payment_count'))}
+                    ${section('Mouvements de caisse', amountRows(data.cash, 'movement_count'))}
+                    <div class="sp-panel"><h3>Abonnements actuels</h3><p>${data.subscriptions.map(item => `${tag(item.status)} ${esc(item.total)}`).join(' &nbsp; ') || '<span class="sp-muted">Aucun abonnement.</span>'}</p></div>
+                    <p class="sp-muted">Les montants sont regroupés par devise actuellement configurée pour chaque client, sans conversion ; un changement de devise n’est pas reconstitué historiquement. Les ventes incluent les retours et ne sont pas des ventes nettes. Les paiements ne sont pas diminués des remboursements, présentés séparément dans les mouvements de caisse. Le stock, les utilisateurs et les abonnements représentent l’état actuel, indépendamment de la période. Le trafic existant ne couvre que les requêtes clients attribuées par le compteur actuel.</p>`;
+            }
+            async function load() {
+                const id = ++requestId;
+                try {
+                    const data = await api(`/monitoring/report?${applied}`);
+                    if (root.isConnected && id === requestId) {
+                        error.textContent = ''; draw(data); hasData = true;
+                        root.querySelector('[data-monitoring-update]').textContent = `Dernière actualisation : ${new Date().toLocaleTimeString('fr-FR')}`;
+                    }
+                } catch (reason) {
+                    if (root.isConnected && id === requestId) {
+                        error.textContent = `${reason.message}${hasData ? ' Les données affichées peuvent être périmées.' : ''}`;
+                        if (!hasData) result.innerHTML = '<p class="sp-muted">Rapport indisponible.</p>';
+                    }
+                }
+            }
+            form.onsubmit = event => { event.preventDefault(); applied = new URLSearchParams(new FormData(form)); load(); monitors.forEach(monitor => monitor.applyClient(client.value)); sessions.load(); };
+            form.querySelectorAll('[data-period]').forEach(button => button.onclick = () => {
+                const now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+                if (button.dataset.period === 'week') start.setDate(start.getDate() - (start.getDay() + 6) % 7);
+                if (button.dataset.period === 'month') start.setDate(1);
+                if (button.dataset.period === 'year') { start.setMonth(0); start.setDate(1); }
+                form.elements.start.value = localDate(start); form.elements.end.value = localDate(now); form.requestSubmit();
+            });
+            search.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadClients().catch(reason => { error.textContent = reason.message; }), 250); };
+            await loadClients();
+            await load();
+            const timer = setInterval(() => { if (!root.isConnected || !sessionStorage.getItem(TOKEN_KEY)) { clearInterval(timer); return; } if (!document.hidden) load(); }, 30000);
         },
 
         invoices(root) {
@@ -639,10 +874,10 @@
         }
     };
 
-    const NAV = [['dashboard', 'Tableau de bord'], ['clients', 'Clients & abonnements'], ['analytics', 'Trafic & données'], ['invoices', 'Facturation'], ['claims', 'Réclamations'], ['support', 'Support technique'], ['staff', 'Employés'], ['schedules', 'Horaires de travail'], ['tokens', 'Clés API clients'], ['audit', 'Journal d’activité', 'admin'], ['admin', 'Administration commerciale', 'admin']];
+    const NAV = [['dashboard', 'Tableau de bord'], ['clients', 'Clients & abonnements'], ['analytics', 'Trafic & données'], ['monitoring', 'Rapport d’activité', 'monitoring'], ['invoices', 'Facturation'], ['claims', 'Réclamations'], ['support', 'Support technique'], ['staff', 'Employés'], ['schedules', 'Horaires de travail'], ['tokens', 'Clés API clients'], ['audit', 'Journal d’activité', 'admin'], ['admin', 'Administration commerciale', 'admin']];
 
     async function go(page) {
-        const entry = NAV.find(item => item[0] === page) || NAV[0];
+        const entry = NAV.find(item => item[0] === page && (item[2] !== 'admin' || state.staff.role === 'PLATFORM_ADMIN') && (item[2] !== 'monitoring' || ['PLATFORM_ADMIN', 'SUPPORT'].includes(state.staff.role))) || NAV[0];
         state.page = entry[0]; $('#sp-title').textContent = entry[1];
         document.querySelectorAll('#sp-nav button').forEach(button => button.classList.toggle('active', button.dataset.page === entry[0]));
         closeMenu();
@@ -863,7 +1098,7 @@
         state.staff = me.staff; state.permissions = me.permissions;
         $('#sp-who').textContent = `${me.staff.full_name} · ${labels[me.staff.role]?.[0] || me.staff.role}`;
         $('#sp-available').checked = me.staff.is_available;
-        $('#sp-nav').innerHTML = NAV.filter(item => item[2] !== 'admin' || me.staff.role === 'PLATFORM_ADMIN').map(([page, title]) => `<button type="button" data-page="${page}">${esc(title)}</button>`).join('');
+        $('#sp-nav').innerHTML = NAV.filter(item => (item[2] !== 'admin' || me.staff.role === 'PLATFORM_ADMIN') && (item[2] !== 'monitoring' || ['PLATFORM_ADMIN', 'SUPPORT'].includes(me.staff.role))).map(([page, title]) => `<button type="button" data-page="${page}">${esc(title)}</button>`).join('');
         $('#login-view').hidden = true; $('#app-view').hidden = false;
         go(location.hash.slice(1) || 'dashboard');
     }

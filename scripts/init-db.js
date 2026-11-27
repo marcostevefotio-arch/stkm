@@ -98,6 +98,12 @@ async function ensureForeignKey(table,column,referencedTable,referencedColumn,co
  await recordBuiltInMigration(db,'2026111201_database_logo_storage');
  await verifyBuiltInMigrationSchema(db,'2026111301_tenant_backups');
  await recordBuiltInMigration(db,'2026111301_tenant_backups');
+ await verifyBuiltInMigrationSchema(db,'2026112701_http_monitoring');
+ await recordBuiltInMigration(db,'2026112701_http_monitoring');
+ await verifyBuiltInMigrationSchema(db,'2026112702_sql_monitoring');
+ await recordBuiltInMigration(db,'2026112702_sql_monitoring');
+ await verifyBuiltInMigrationSchema(db,'2026112703_user_session_monitoring');
+ await recordBuiltInMigration(db,'2026112703_user_session_monitoring');
  await db.execute(
   `INSERT IGNORE INTO account_email_claims(email,user_id)
    SELECT LOWER(email),MIN(id) FROM users GROUP BY LOWER(email)`

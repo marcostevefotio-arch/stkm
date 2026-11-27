@@ -193,9 +193,11 @@ test('signup rejects acceptance of an outdated legal-document version',async t=>
 
 test('signup creates the organization, owner and trial subscription in one transaction',async t=>{
  const originalGetConnection=db.getConnection,oldSecret=process.env.JWT_SECRET;
+ const sessionMonitor=require('../src/services/session-monitor.service'),originalIssueToken=sessionMonitor.issueToken;
  const statements=[];
- let committed=false,rolledBack=false,released=false,promotionPlanId=99;
+ let committed=false,rolledBack=false,released=false,promotionPlanId=99,issuedFor=null;
  process.env.JWT_SECRET='public-signup-test-secret';
+ sessionMonitor.issueToken=async account=>{assert.equal(committed,true);issuedFor={id:account.id,organization_id:account.organization_id};return originalIssueToken(account);};
  db.getConnection=async()=>({
   beginTransaction:async()=>{},
   commit:async()=>{committed=true;},
@@ -222,6 +224,7 @@ test('signup creates the organization, owner and trial subscription in one trans
  });
  t.after(()=>{
   db.getConnection=originalGetConnection;
+  sessionMonitor.issueToken=originalIssueToken;
   if(oldSecret===undefined)delete process.env.JWT_SECRET;else process.env.JWT_SECRET=oldSecret;
  });
  const url=await listen(t);
@@ -255,6 +258,7 @@ test('signup creates the organization, owner and trial subscription in one trans
  const result=await response.json();
  assert.equal(result.trialDays,7);
  assert.equal(result.user.organization_id,42);
+ assert.deepEqual(issuedFor,{id:7,organization_id:42});
  assert.equal(jwt.verify(result.token,process.env.JWT_SECRET).sub,7);
  assert.equal(committed,true);
  assert.equal(rolledBack,true);

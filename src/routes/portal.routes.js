@@ -89,6 +89,8 @@ router.use(async (req, res, next) => {
 
 router.get('/me', (req, res) => res.json({ staff: publicStaff(req.staff), permissions: Object.fromEntries(['clients', 'invoices', 'claims', 'support', 'tokens', 'staff'].map(area => [area, canWrite(req.staff.role, area)])) }));
 
+router.use('/monitoring', require('./monitoring.routes'));
+
 router.put('/me/password', async (req, res, next) => {
     const { current_password: current, new_password: next_ } = req.body || {};
     if (typeof current !== 'string' || typeof next_ !== 'string' || next_.length < 12 || next_.length > 128) return res.status(400).json({ error: 'Le nouveau mot de passe doit contenir 12 à 128 caractères.' });
