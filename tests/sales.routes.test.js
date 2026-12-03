@@ -41,6 +41,101 @@ test('sales API restricts sales and payment operations to authorized roles',asyn
  assert.equal(calls,0);
 });
 
+test('line discounts are validated and deducted before tax, including fully discounted separated sales',async t=>{
+ const original=db.getConnection,queries=[];let separate=0,rolledBack=0;
+ db.getConnection=async()=>({
+  beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{rolledBack++;},release:()=>{},
+  execute:async(sql,values)=>{
+   queries.push({sql,values});
+   if(sql.includes('SELECT sales_tax_rate'))return [[{sales_tax_rate:'10.00',separate_sale_payment:separate}],[]];
+   if(sql.includes('FROM cash_sessions'))return [[{id:5}],[]];
+   if(sql.includes('FROM products WHERE organization_id=? AND is_active=1'))return [[{id:3,sku:'S',name:'P',unit:'u',quantity_on_hand:'10',sale_price:'10.00',purchase_cost:'3',prescription_required:0,max_customer_quantity:null,minimum_purchase_interval_hours:null}],[]];
+   if(sql.startsWith('INSERT INTO sales_invoices'))return [{insertId:71},[]];
+   if(sql.startsWith('SELECT id,role FROM users'))return [[],[]];
+   return [{affectedRows:1},[]];
+  }
+ });
+ t.after(()=>{db.getConnection=original;});
+ const url=await listen(appFor('ADMIN'),t);
+ const post=discount=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{product_id:3,quantity:2,discount}]})});
+ for(const discount of [{type:'percent',value:100.01},{type:'amount',value:-1},{type:'amount',value:'1.001'},{type:'unknown',value:1}]){
+  assert.equal((await post(discount)).status,400);
+ }
+ assert.equal(queries.length,0);
+ assert.equal((await post({type:'amount',value:21})).status,400);assert.equal(rolledBack,1);
+ queries.length=0;
+ let response=await post({type:'percent',value:12.5});
+ assert.equal(response.status,201);let result=await response.json();
+ assert.equal(result.discount_amount,2.5);assert.equal(result.subtotal,17.5);assert.equal(result.tax_amount,1.75);assert.equal(result.total_amount,19.25);
+ let line=queries.find(query=>query.sql.startsWith('INSERT INTO sales_invoice_items'));
+ assert.deepEqual(line.values.slice(7,10),[17.5,1.75,19.25]);assert.equal(line.values[13],2.5);
+ queries.length=0;separate=1;
+ response=await post({type:'amount',value:20});
+ assert.equal(response.status,201);result=await response.json();
+ assert.equal(result.status,'paid');assert.equal(result.total_amount,0);
+ assert.ok(queries.some(query=>query.sql.startsWith("UPDATE sales_invoices SET status='paid'")));
+ assert.equal(queries.some(query=>query.sql.includes('FROM cash_sessions')),false);
+});
+
+test('a free returned line is restocked without creating a cash refund',async t=>{
+ const originalGetConnection=db.getConnection,originalExecute=db.execute,queries=[];
+ db.getConnection=async()=>({
+  beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{},release:()=>{},
+  execute:async(sql,values)=>{
+   queries.push({sql,values});
+   if(sql.includes('FROM sales_invoices WHERE id=?')&&sql.includes('FOR UPDATE'))return [[{id:70,invoice_number:'FAC-TEST',total_amount:'0',status:'paid'}],[]];
+   if(sql.includes('FROM cash_sessions'))return [[{id:5}],[]];
+   if(sql.includes('FROM sales_invoice_items si JOIN products'))return [[{id:9,product_id:3,quantity:'1',returned_quantity:'0',line_total:'0',product_name:'Gratuit',unit:'u',quantity_on_hand:'0'}],[]];
+   if(sql.startsWith('SELECT COALESCE(SUM(refund_amount)'))return [[{refunded:'0'}],[]];
+   if(sql.includes('SELECT COALESCE((SELECT SUM(amount)'))return [[{paid:'0',refunded:'0'}],[]];
+   if(sql.startsWith('INSERT INTO sales_returns'))return [{insertId:99},[]];
+   if(sql.includes('SELECT i.total_amount'))return [[{total_amount:'0',paid:'0',refunded:'0'}],[]];
+   if(sql.includes('SELECT COALESCE(SUM(ri.refund_amount)'))return [[{returned_value:'0'}],[]];
+   if(sql.includes(') remaining_items,'))return [[{remaining_items:0,returned_items:1}],[]];
+   return [{affectedRows:1},[]];
+  }
+ });
+ db.execute=async()=>[{affectedRows:1},[]];
+ t.after(()=>{db.getConnection=originalGetConnection;db.execute=originalExecute;});
+ const url=await listen(appFor(),t);
+ const response=await fetch(`${url}/70/returns`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{item_id:9,quantity:1}],refund_method:'cash',reason:'Retour gratuit'})});
+ assert.equal(response.status,201);const result=await response.json();
+ assert.equal(result.refund_amount,0);assert.equal(result.status,'returned');
+ assert.ok(queries.some(query=>query.sql.startsWith('INSERT INTO stock_movements')));
+ assert.equal(queries.some(query=>query.sql.startsWith('INSERT INTO cash_movements')),false);
+});
+
+test('successive partial returns refund the discounted line total exactly',async t=>{
+ const originalGetConnection=db.getConnection,originalExecute=db.execute;
+ let returned=0,refunded=0;
+ db.getConnection=async()=>({
+  beginTransaction:async()=>{},commit:async()=>{},rollback:async()=>{},release:()=>{},
+  execute:async(sql,values)=>{
+   if(sql.includes('FROM sales_invoices WHERE id=?')&&sql.includes('FOR UPDATE'))return [[{id:70,invoice_number:'FAC-TEST',total_amount:'10.01',status:returned?'partially_returned':'paid'}],[]];
+   if(sql.includes('FROM cash_sessions'))return [[{id:5}],[]];
+   if(sql.includes('FROM sales_invoice_items si JOIN products'))return [[{id:9,product_id:3,quantity:'3',returned_quantity:returned,line_total:'10.01',product_name:'Remisé',unit:'u',quantity_on_hand:'0'}],[]];
+   if(sql.startsWith('SELECT COALESCE(SUM(refund_amount)'))return [[{refunded}],[]];
+   if(sql.includes('SELECT COALESCE((SELECT SUM(amount)'))return [[{paid:'10.01',refunded}],[]];
+   if(sql.startsWith('INSERT INTO sales_returns'))return [{insertId:99+returned},[]];
+   if(sql.startsWith('INSERT INTO sales_return_items')){refunded=Math.round((refunded+Number(values[3]))*100)/100;return [{affectedRows:1},[]];}
+   if(sql.startsWith('UPDATE sales_invoice_items SET returned_quantity')){returned=Number(values[0]);return [{affectedRows:1},[]];}
+   if(sql.includes('SELECT i.total_amount'))return [[{total_amount:'10.01',paid:'10.01',refunded}],[]];
+   if(sql.includes('SELECT COALESCE(SUM(ri.refund_amount)'))return [[{returned_value:refunded}],[]];
+   if(sql.includes(') remaining_items,'))return [[{remaining_items:returned<3?1:0,returned_items:returned>0?1:0}],[]];
+   return [{affectedRows:1},[]];
+  }
+ });
+ db.execute=async()=>[{affectedRows:1},[]];
+ t.after(()=>{db.getConnection=originalGetConnection;db.execute=originalExecute;});
+ const url=await listen(appFor(),t),amounts=[];
+ for(let i=0;i<3;i++){
+  const response=await fetch(`${url}/70/returns`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:[{item_id:9,quantity:1}],refund_method:'cash',reason:'Retour article'})});
+  assert.equal(response.status,201);const result=await response.json();amounts.push(result.refund_amount);
+  assert.equal(result.status,i===2?'returned':'partially_returned');
+ }
+ assert.deepEqual(amounts,[3.34,3.33,3.34]);assert.equal(refunded,10.01);
+});
+
 test('cash payments require an explicit received amount on both sale and payment endpoints',async t=>{
  const original=db.getConnection;let calls=0;
  db.getConnection=async()=>{calls++;throw Error('Invalid cash input must not reach the database');};
@@ -75,6 +170,7 @@ for(const role of ['CASHIER','PHARMACIST'])test(`single-step ${role}: receipt, p
    if(sql.includes('SELECT COALESCE((SELECT SUM(amount) FROM sales_payments'))return [[{paid:'0.00',refunded:'0.00',returned_value:'0.00'}],[]];
    if(sql.includes('SELECT i.total_amount'))return [[{total_amount:'11.00',paid:'11.00',refunded:'0.00',returned_value:'0.00'}],[]];
    if(sql.includes('SELECT COALESCE(SUM(ri.refund_amount)'))return [[{returned_value:'0.00'}],[]];
+   if(sql.includes('AS remaining_items')||sql.includes(') remaining_items,'))return [[{remaining_items:1,returned_items:0}],[]];
    return [{affectedRows:1,insertId:90},[]];
   },
  };
@@ -236,6 +332,7 @@ test('a returned item is refunded from its receipt value and restocked in one tr
    if(sql.startsWith('INSERT INTO sales_returns'))return [{insertId:99},[]];
    if(sql.includes('SELECT i.total_amount'))return [[{total_amount:'20.00',paid:'20.00',refunded:'10.00',returned_value:'10.00'}],[]];
    if(sql.includes('SELECT COALESCE(SUM(ri.refund_amount)'))return [[{returned_value:'10.00'}],[]];
+   if(sql.includes(') remaining_items,'))return [[{remaining_items:1,returned_items:1}],[]];
    return [{affectedRows:1,insertId:99},[]];
   },
  };

@@ -12,7 +12,7 @@ const BACKUP_MODULES = [
     { key:'stock_movements',label:'Mouvements de stock',tables:['stock_movements','stock_movement_corrections'] },
     { key:'procurement',label:'Approvisionnement',tables:['suppliers','purchase_orders','purchase_order_items'] },
     { key:'sales',label:'Ventes et facturation',tables:['sales_invoices','sales_invoice_prescriptions','sales_invoice_items','sales_payments','sales_returns','sales_return_items'] },
-    { key:'cash',label:'Recettes et caisse',tables:['cash_sessions','cash_movements'] },
+    { key:'cash',label:'Recettes et caisse',tables:['cash_sessions','cash_movements','cash_expense_corrections'] },
     { key:'patients',label:'Patients et assurances',tables:['patients','insurers','patient_medical_history','patient_insurance_coverages'] },
     { key:'administration',label:'Utilisateurs et paramètres',protected:true,tables:['organizations','users','account_email_claims','organization_settings'] },
     { key:'subscription',label:'Abonnements et paiements',protected:true,tables:['subscriptions','subscription_payments','platform_invoices','platform_partner_commissions'] },

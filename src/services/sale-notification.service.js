@@ -3,7 +3,7 @@ const {canCollect}=require('../../public/js/access-policy');
 async function notifyCashiers(connection,{tenantId,user,settings,invoiceNumber,totalAmount,status,separate}){
  const [recipients]=await connection.execute("SELECT id,role FROM users WHERE organization_id=? AND is_active=1 AND role IN ('OWNER','ADMIN','CASHIER','PHARMACIST','STOREKEEPER') ORDER BY id",[tenantId]);
  const title=`Nouvelle vente ${invoiceNumber}`;
- const message=`Facture ${invoiceNumber} · ${totalAmount.toFixed(2)} ${settings.currency||'XAF'} · ${separate?'En attente d’encaissement':status==='paid'?'Déjà réglée':'Vente émise, consulter le solde'}.`;
+ const message=`Facture ${invoiceNumber} · ${totalAmount.toFixed(2)} ${settings.currency||'XAF'} · ${status==='paid'?'Déjà réglée':separate?'En attente d’encaissement':'Vente émise, consulter le solde'}.`;
  for(const recipient of recipients){
   const profile={...user,...recipient,merge_pharmacist_storekeeper:settings.merge_pharmacist_storekeeper};
   if(!canCollect(profile,settings))continue;

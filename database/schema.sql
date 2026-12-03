@@ -309,6 +309,7 @@ CREATE TABLE IF NOT EXISTS sales_invoice_items (
  unit VARCHAR(40) NOT NULL, quantity DECIMAL(14,3) NOT NULL, returned_quantity DECIMAL(14,3) NOT NULL DEFAULT 0,
  unit_price DECIMAL(14,2) NOT NULL, unit_purchase_cost DECIMAL(18,4) NULL, line_subtotal DECIMAL(14,2) NOT NULL,
  line_tax DECIMAL(14,2) NOT NULL, line_total DECIMAL(14,2) NOT NULL,
+ discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0,
  prescription_required BOOLEAN NOT NULL DEFAULT FALSE, prescription_provided BOOLEAN NOT NULL DEFAULT FALSE,
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  KEY idx_sales_items_invoice(invoice_id),
@@ -354,6 +355,17 @@ CREATE TABLE IF NOT EXISTS cash_movements (
  FOREIGN KEY(session_id) REFERENCES cash_sessions(id),
  FOREIGN KEY(invoice_id) REFERENCES sales_invoices(id),
  FOREIGN KEY(recorded_by) REFERENCES users(id)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS cash_expense_corrections (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, organization_id BIGINT UNSIGNED NOT NULL,
+ movement_id BIGINT UNSIGNED NOT NULL, requested_by BIGINT UNSIGNED NOT NULL,
+ old_amount DECIMAL(14,2) NOT NULL, new_amount DECIMAL(14,2) NOT NULL, reason VARCHAR(500) NOT NULL,
+ status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+ validated_by BIGINT UNSIGNED NULL, validated_at TIMESTAMP NULL, decision_note VARCHAR(500) NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_cash_correction_movement(movement_id,status), KEY idx_cash_correction_tenant(organization_id,status),
+ FOREIGN KEY(organization_id) REFERENCES organizations(id), FOREIGN KEY(movement_id) REFERENCES cash_movements(id),
+ FOREIGN KEY(requested_by) REFERENCES users(id), FOREIGN KEY(validated_by) REFERENCES users(id)
 ) ENGINE=InnoDB;
 CREATE TABLE IF NOT EXISTS sales_returns (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, invoice_id BIGINT UNSIGNED NOT NULL,

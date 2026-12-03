@@ -15,6 +15,8 @@ function fakeConnection({ history = [], events = [] } = {}) {
             if (sql.includes('GET_LOCK')) return [[{ acquired: 1 }], []];
             if (sql.includes("TABLE_NAME IN ('accounting_books','users','accounting_review_snapshots')")) return [[{ TABLE_NAME: 'users', ENGINE: 'InnoDB' }, { TABLE_NAME: 'accounting_books', ENGINE: 'InnoDB' }], []];
             if (sql.includes("TABLE_NAME IN ('organization_settings','sales_invoices')")) return [[{ TABLE_NAME: 'organization_settings', ENGINE: 'InnoDB' }, { TABLE_NAME: 'sales_invoices', ENGINE: 'InnoDB' }], []];
+            if (sql.includes("TABLE_NAME IN ('cash_movements','organizations','users')")) return [[{ TABLE_NAME:'cash_movements' },{ TABLE_NAME:'organizations' },{ TABLE_NAME:'users' }],[]];
+            if (sql.includes("TABLE_NAME='cash_expense_corrections'") && sql.includes('SELECT TABLE_NAME')) return [[],[]];
             if (sql.includes("TABLE_NAME='organization_settings'") && sql.includes('SELECT TABLE_NAME')) return [[{ TABLE_NAME: 'organization_settings', ENGINE: 'InnoDB' }], []];
             if (sql.includes("TABLE_NAME IN ('organizations','tenant_backups','tenant_backup_status')")) return [[{ TABLE_NAME:'organizations',ENGINE:'InnoDB' }],[]];
             if (sql.includes("COLUMN_NAME='separate_sale_payment'")) return [[], []];
@@ -36,10 +38,34 @@ function fakeConnection({ history = [], events = [] } = {}) {
 test('database migration status previews additive changes without applying them', async () => {
     const connection = fakeConnection();
     const status = await getStatus(connection);
-    assert.equal(status.items.length, 13);
+    assert.equal(status.items.length, 15);
     assert.equal(status.items[0].status, 'pending');
     assert.deepEqual(status.items[0].steps.map(step => step.action), ['add_column', 'add_foreign_key']);
     assert.equal(connection.events.some(sql => sql.startsWith('ALTER TABLE')), false);
+});
+
+test('cash correction and sale discount migrations preview additive schema changes', async () => {
+    const connection = fakeConnection();
+    const status = await getStatus(connection);
+    const cash = status.items.find(item => item.id === '2026120301_cash_expense_corrections');
+    const discount = status.items.find(item => item.id === '2026120302_sale_line_discounts');
+    assert.equal(cash.status,'pending');assert.equal(cash.steps[0].action,'create_table');
+    assert.equal(discount.status,'pending');assert.equal(discount.steps[0].action,'add_column');
+});
+
+test('cash correction and sale discount DDL runs only after a verified backup', async () => {
+    for (const [id,ddl] of [
+        ['2026120301_cash_expense_corrections','CREATE TABLE IF NOT EXISTS cash_expense_corrections ('],
+        ['2026120302_sale_line_discounts','ALTER TABLE sales_invoice_items ADD COLUMN discount_amount']
+    ]) {
+        const connection = fakeConnection();
+        await runMigration({ migrationId:id,staffId:1,reviewed:true,
+            connectionPool:{getConnection:async()=>connection},
+            backup:async()=>{connection.events.push('BACKUP_VERIFIED');return {filename:'backup.sql',size:12};}
+        });
+        const index=connection.events.findIndex(sql=>typeof sql==='string'&&sql.includes(ddl));
+        assert.ok(index>connection.events.indexOf('BACKUP_VERIFIED'));
+    }
 });
 
 test('session monitoring migration requires a backup and creates only its tables', async () => {

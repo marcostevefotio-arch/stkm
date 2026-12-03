@@ -33,6 +33,7 @@ const columnMigrations=[
  ['products','prescription_required','BOOLEAN NOT NULL DEFAULT FALSE'],
  ['products','purchase_cost','DECIMAL(18,4) NULL'],
  ['sales_invoice_items','unit_purchase_cost','DECIMAL(18,4) NULL'],
+ ['sales_invoice_items','discount_amount','DECIMAL(14,2) NOT NULL DEFAULT 0'],
  ['products','max_customer_quantity','DECIMAL(14,3) NULL'],
  ['products','minimum_purchase_interval_hours','INT UNSIGNED NULL'],
  ['plans','plan_type',"ENUM('starter','ultimate','customized','trial') NOT NULL DEFAULT 'customized'"],
@@ -104,6 +105,10 @@ async function ensureForeignKey(table,column,referencedTable,referencedColumn,co
  await recordBuiltInMigration(db,'2026112702_sql_monitoring');
  await verifyBuiltInMigrationSchema(db,'2026112703_user_session_monitoring');
  await recordBuiltInMigration(db,'2026112703_user_session_monitoring');
+ await verifyBuiltInMigrationSchema(db,'2026120301_cash_expense_corrections');
+ await recordBuiltInMigration(db,'2026120301_cash_expense_corrections');
+ await verifyBuiltInMigrationSchema(db,'2026120302_sale_line_discounts');
+ await recordBuiltInMigration(db,'2026120302_sale_line_discounts');
  await db.execute(
   `INSERT IGNORE INTO account_email_claims(email,user_id)
    SELECT LOWER(email),MIN(id) FROM users GROUP BY LOWER(email)`

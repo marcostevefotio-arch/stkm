@@ -4,15 +4,39 @@ const express=require('express');
 const db=require('../src/config/database');
 const productsRoutes=require('../src/routes/products.routes');
 
-async function listen(t){
+async function listen(t,role='ADMIN'){
  const app=express();app.use(express.json());
- app.use((req,res,next)=>{req.tenantId=42;req.user={id:7,role:'ADMIN'};next();});
+ app.use((req,res,next)=>{req.tenantId=42;req.user={id:7,role};next();});
  app.use('/api/products',productsRoutes);
  const server=app.listen(0);
  t.after(()=>new Promise(resolve=>server.close(resolve)));
  await new Promise(resolve=>server.once('listening',resolve));
  return `http://127.0.0.1:${server.address().port}/api/products`;
 }
+
+test('permanent product deletion requires an administrator and preserves history and stock',async(t)=>{
+ const original=db.getConnection;
+ let mode='empty',commits=0,rollbacks=0,auditValues;
+ db.getConnection=async()=>({
+  beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{rollbacks++;},release:()=>{},
+  execute:async(sql,values)=>{
+   if(sql.startsWith('SELECT id,sku,name,quantity_on_hand'))return [[{id:8,sku:'S8',name:'Produit',quantity_on_hand:mode==='stock'?1:0}],[]];
+   if(sql.startsWith('DELETE FROM products')&&mode==='history')throw Object.assign(Error('referenced'),{code:'ER_ROW_IS_REFERENCED_2'});
+   if(sql.startsWith('INSERT INTO audit_logs'))auditValues=values;
+   return [{affectedRows:1},[]];
+  }
+ });
+ t.after(()=>{db.getConnection=original;});
+ const adminUrl=await listen(t);
+ const remove=url=>fetch(`${url}/8/permanent`,{method:'DELETE'});
+ const forbidden=await remove(await listen(t,'STOREKEEPER'));
+ assert.equal(forbidden.status,403);
+ mode='stock';assert.equal((await remove(adminUrl)).status,409);
+ mode='history';assert.equal((await remove(adminUrl)).status,409);
+ mode='empty';assert.equal((await remove(adminUrl)).status,200);
+ assert.equal(commits,1);assert.equal(rollbacks,2);
+ assert.deepEqual(auditValues,[42,7,'PRODUCT_DELETED','product','8',JSON.stringify({sku:'S8',name:'Produit'})]);
+});
 
 test('product sale-safety rules reject invalid values before database access',async(t)=>{
  const originalGetConnection=db.getConnection;let calls=0;

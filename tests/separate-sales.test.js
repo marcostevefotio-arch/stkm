@@ -131,6 +131,7 @@ test('another cashier records partial and final payments atomically and returns 
    if(sql.includes('INSERT INTO sales_payments')){paid+=Number(values[2]);return [{affectedRows:1}];}
    if(sql.includes('SELECT i.total_amount'))return [[{total_amount:'10',paid:String(paid),refunded:'0',returned_value:'0'}]];
    if(sql.includes('SELECT COALESCE(SUM(ri.refund_amount)'))return [[{returned_value:'0'}]];
+   if(sql.includes(') remaining_items,'))return [[{remaining_items:1,returned_items:0}]];
    if(failAudit&&sql.includes('INSERT INTO audit_logs'))throw Error('Audit unavailable');
    return [{affectedRows:1}];
   }

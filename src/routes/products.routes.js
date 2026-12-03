@@ -90,4 +90,26 @@ r.put('/:id',canManageInventory,async(req,res,next)=>{try{const b=req.body||{},f
 r.delete('/:id',canManageInventory,async(req,res,next)=>{try{const [x]=await db.execute('UPDATE products SET is_active=0 WHERE id=? AND organization_id=? AND is_active=1',[req.params.id,req.tenantId]);
  if(!x.affectedRows)return res.status(404).json({error:'Produit introuvable.'});
  await audit({tenantId:req.tenantId,userId:req.user.id,action:'PRODUCT_ARCHIVED',entityType:'product',entityId:req.params.id});res.json({message:'Produit archivé.'});
- }catch(e){next(e);}});module.exports=r;
+ }catch(e){next(e);}});
+r.delete('/:id/permanent',requireRole('OWNER','ADMIN'),async(req,res,next)=>{
+ if(!validId(req.params.id))return res.status(400).json({error:'Produit invalide.'});
+ let connection;
+ try{
+  connection=await db.getConnection();await connection.beginTransaction();
+  const [products]=await connection.execute('SELECT id,sku,name,quantity_on_hand FROM products WHERE id=? AND organization_id=? FOR UPDATE',[req.params.id,req.tenantId]);
+  if(!products.length)throw Object.assign(Error('Produit introuvable.'),{status:404});
+  const product=products[0];
+  if(Number(product.quantity_on_hand)!==0)throw Object.assign(Error('Un produit avec du stock ne peut pas être supprimé définitivement.'),{status:409});
+  await connection.execute('DELETE FROM products WHERE id=? AND organization_id=?',[product.id,req.tenantId]);
+  await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
+   [req.tenantId,req.user.id,'PRODUCT_DELETED','product',String(product.id),JSON.stringify({sku:product.sku,name:product.name})]);
+  await connection.commit();connection.release();connection=null;
+  res.json({message:'Produit supprimé définitivement.'});
+ }catch(error){
+  if(connection){await connection.rollback();connection.release();}
+  if(error.code==='ER_ROW_IS_REFERENCED_2')return res.status(409).json({error:'Ce produit possède un historique de stock, d’achat ou de vente et ne peut pas être supprimé. Vous pouvez l’archiver.'});
+  if(error.status)return res.status(error.status).json({error:error.message});
+  next(error);
+ }
+});
+module.exports=r;

@@ -14,7 +14,9 @@ router.get('/',async(req,res,next)=>{
    db.execute(
     `SELECT DATE_FORMAT(created_at,'%Y-%m-%d') AS report_date,COUNT(*) AS invoice_count,
             COALESCE(SUM(total_amount),0) AS gross_revenue,
-            COALESCE(SUM(tax_amount),0) AS tax_amount
+            COALESCE(SUM(subtotal),0) AS subtotal,
+            COALESCE(SUM(tax_amount),0) AS tax_amount,
+            COALESCE(SUM((SELECT COALESCE(SUM(sii.discount_amount),0) FROM sales_invoice_items sii WHERE sii.invoice_id=sales_invoices.id)),0) AS discount_amount
      FROM sales_invoices
      WHERE organization_id=? AND status<>'cancelled'
        AND created_at>=DATE_SUB(CURDATE(),INTERVAL ? DAY)
@@ -38,7 +40,7 @@ router.get('/',async(req,res,next)=>{
      LEFT JOIN (
        SELECT sii.product_id,
               SUM(GREATEST(sii.quantity-sii.returned_quantity,0)) AS units_sold,
-              SUM(GREATEST(sii.quantity-sii.returned_quantity,0)*sii.unit_price) AS net_revenue
+              SUM(sii.line_subtotal*GREATEST(sii.quantity-sii.returned_quantity,0)/NULLIF(sii.quantity,0)) AS net_revenue
        FROM sales_invoice_items sii
        JOIN sales_invoices si ON si.id=sii.invoice_id
        WHERE si.organization_id=? AND si.status<>'cancelled'
@@ -52,7 +54,7 @@ router.get('/',async(req,res,next)=>{
    db.execute(
     `SELECT COALESCE(NULLIF(p.category,''),'Sans catégorie') AS category,
             SUM(GREATEST(sii.quantity-sii.returned_quantity,0)) AS units_sold,
-            COALESCE(SUM(GREATEST(sii.quantity-sii.returned_quantity,0)*sii.unit_price),0) AS net_revenue,
+            COALESCE(SUM(sii.line_subtotal*GREATEST(sii.quantity-sii.returned_quantity,0)/NULLIF(sii.quantity,0)),0) AS net_revenue,
             COUNT(DISTINCT si.id) AS invoice_count
      FROM sales_invoice_items sii
      JOIN sales_invoices si ON si.id=sii.invoice_id

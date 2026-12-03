@@ -224,7 +224,7 @@ test('each trial reset module can be selected independently without deleting the
         stock_movements:['stock_movement_corrections','stock_movements'],
         procurement:['purchase_order_items','purchase_orders','suppliers'],
         sales:['sales_return_items','sales_returns','sales_payments','sales_invoice_prescriptions','sales_invoice_items','sales_invoices'],
-        cash:['cash_movements','cash_sessions'],
+        cash:['cash_expense_corrections','cash_movements','cash_sessions'],
         patients:['patient_medical_history','patient_insurance_coverages','patients','insurers']
     };
     for (const module of RESET_MODULES) {

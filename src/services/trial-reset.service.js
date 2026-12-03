@@ -56,6 +56,7 @@ async function resetTrialData({ organizationId,staffId,modules,confirmation,conn
             deleted[key] = Number(result.affectedRows);
         };
         if (modules.includes('cash')) {
+            await remove('cash_expense_corrections','DELETE FROM cash_expense_corrections WHERE organization_id=?');
             await remove('cash_movements','DELETE FROM cash_movements WHERE organization_id=?');
             await remove('cash_sessions','DELETE FROM cash_sessions WHERE organization_id=?');
         }

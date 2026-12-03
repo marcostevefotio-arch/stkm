@@ -5,6 +5,23 @@ const path=require('node:path');
 const vm=require('node:vm');
 const source=fs.readFileSync(path.join(__dirname,'../public/js/app.js'),'utf8');
 
+test('sale lines omit an empty optional discount and retain a supplied discount',()=>{
+ const start=source.indexOf('const items = [...itemsBox.children].map(row => {',source.indexOf('    async function salesPOS('));
+ const end=source.indexOf('\n                if (items.some',start);
+ assert.ok(start>=0&&end>start);
+ const row=value=>({querySelector:selector=>({
+  '[data-product]':{value:'3'},'[data-quantity]':{value:'2'},
+  '[data-discount-value]':{value},'[data-discount-type]':{value:'percent'},
+  '[data-prescription]':{checked:false}
+ })[selector]});
+ const payload=JSON.parse(vm.runInNewContext(`${source.slice(start,end)}; JSON.stringify(items)`,{itemsBox:{children:[row(''),row('25'),row('0')]}}));
+ assert.deepEqual(payload,[
+  {product_id:'3',quantity:'2',prescription_provided:false},
+  {product_id:'3',quantity:'2',discount:{type:'percent',value:'25'},prescription_provided:false},
+  {product_id:'3',quantity:'2',discount:{type:'percent',value:'0'},prescription_provided:false}
+ ]);
+});
+
 function element(){
  return {value:'',hidden:false,disabled:false,textContent:'',srcObject:null,focus(){},select(){},listeners:{},addEventListener(type,fn){this.listeners[type]=fn;}};
 }

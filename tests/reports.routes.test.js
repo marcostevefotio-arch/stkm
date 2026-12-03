@@ -29,7 +29,7 @@ test('reports return tenant-scoped sales, stock, categories and purchasing analy
  const originalExecute=db.execute,queries=[];
  db.execute=async(sql,values)=>{
   queries.push({sql,values});
-  if(sql.includes('FROM sales_invoices')&&sql.includes('GROUP BY DATE_FORMAT(created_at'))return [[{report_date:'2026-11-04',invoice_count:'2',gross_revenue:'120.00',tax_amount:'10.00'}],[]];
+  if(sql.includes('FROM sales_invoices')&&sql.includes('GROUP BY DATE_FORMAT(created_at'))return [[{report_date:'2026-11-04',invoice_count:'2',gross_revenue:'120.00',subtotal:'110.00',tax_amount:'10.00',discount_amount:'15.00'}],[]];
   if(sql.includes('FROM sales_returns'))return [[{report_date:'2026-11-04',refunds:'5.00'}],[]];
   if(sql.includes('FROM products p'))return [[{id:1,sku:'SKU-1',name:'Produit A',category:'Santé',unit:'boîte',quantity_on_hand:'4.000',reorder_level:'5.000',sale_price:'20.00',units_sold:'3.000',net_revenue:'60.00'}],[]];
   if(sql.includes('GROUP BY COALESCE(NULLIF(p.category'))return [[{category:'Santé',units_sold:'3.000',net_revenue:'60.00',invoice_count:2}],[]];
@@ -43,6 +43,7 @@ test('reports return tenant-scoped sales, stock, categories and purchasing analy
  const report=await response.json();
  assert.equal(report.period_days,30);
  assert.equal(report.sales[0].gross_revenue,'120.00');
+ assert.equal(report.sales[0].discount_amount,'15.00');assert.equal(report.sales[0].subtotal,'110.00');
  assert.equal(report.returns[0].refunds,'5.00');
  assert.equal(report.products[0].units_sold,'3.000');
  assert.equal(report.categories[0].category,'Santé');
@@ -52,6 +53,9 @@ test('reports return tenant-scoped sales, stock, categories and purchasing analy
  assert.ok(queries.every(query=>query.values.includes(42)));
  assert.ok(queries.every(query=>query.sql.includes('organization_id')));
  assert.match(queries[0].sql,/SELECT DATE_FORMAT\(created_at,'%Y-%m-%d'\).*GROUP BY DATE_FORMAT\(created_at,'%Y-%m-%d'\)/s);
+ assert.match(queries[0].sql,/SUM\(sii\.discount_amount\)/);
+ assert.match(queries[2].sql,/sii\.line_subtotal\*GREATEST\(sii\.quantity-sii\.returned_quantity,0\)/);
+ assert.match(queries[3].sql,/sii\.line_subtotal\*GREATEST\(sii\.quantity-sii\.returned_quantity,0\)/);
  assert.match(queries[1].sql,/SELECT DATE_FORMAT\(sr\.created_at,'%Y-%m-%d'\).*GROUP BY DATE_FORMAT\(sr\.created_at,'%Y-%m-%d'\)/s);
  assert.match(queries[4].sql,/SELECT DATE_FORMAT\(created_at,'%Y-%m-%d'\).*GROUP BY DATE_FORMAT\(created_at,'%Y-%m-%d'\),movement_type/s);
 });

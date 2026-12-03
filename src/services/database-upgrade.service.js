@@ -492,6 +492,54 @@ const migrations = [{
             await connection.execute(sql);
         }
     }
+},{
+    id: '2026120301_cash_expense_corrections',
+    description: 'Ajouter la double validation des corrections de dépenses de caisse.',
+    definition: fs.readFileSync(path.join(__dirname, '../../database/schema.sql'), 'utf8').split(/;\s*(?:\r?\n|$)/).find(value => value.includes('CREATE TABLE IF NOT EXISTS cash_expense_corrections (')),
+    async inspect(connection) {
+        const [parents] = await connection.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('cash_movements','organizations','users')");
+        if (new Set(parents.map(row => row.TABLE_NAME)).size !== 3) return { ready: false, reason: 'Les tables de caisse, établissements et utilisateurs doivent exister.', steps: [] };
+        const [tables] = await connection.execute("SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cash_expense_corrections'");
+        if (!tables.length) return { ready: true, reason: null, steps: [{ action: 'create_table', description: 'Créer les corrections de dépenses.' }] };
+        if (String(tables[0].ENGINE).toLowerCase() !== 'innodb') return { ready: false, reason: 'Le moteur de cash_expense_corrections est incompatible.', steps: [] };
+        const [columns] = await connection.execute("SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cash_expense_corrections'");
+        const expected = { id:'bigint unsigned', organization_id:'bigint unsigned', movement_id:'bigint unsigned', requested_by:'bigint unsigned', old_amount:'decimal(14,2)', new_amount:'decimal(14,2)', reason:'varchar(500)', status:"enum('pending','approved','rejected')", validated_by:'bigint unsigned', validated_at:'timestamp', decision_note:'varchar(500)', created_at:'timestamp' };
+        if (columns.length !== Object.keys(expected).length || columns.some(column => expected[column.COLUMN_NAME] !== String(column.COLUMN_TYPE).toLowerCase().replace(/\(\d+\)(?= unsigned)/g, '') || column.IS_NULLABLE !== (['validated_by','validated_at','decision_note'].includes(column.COLUMN_NAME) ? 'YES' : 'NO'))) return { ready: false, reason: 'La structure de cash_expense_corrections est incompatible.', steps: [] };
+        if (!String(columns.find(column => column.COLUMN_NAME === 'id').EXTRA).includes('auto_increment') || columns.find(column => column.COLUMN_NAME === 'status').COLUMN_DEFAULT !== 'pending') return { ready: false, reason: 'La clé ou le statut par défaut des corrections est incompatible.', steps: [] };
+        const [indexes] = await connection.execute("SELECT INDEX_NAME,COLUMN_NAME,SEQ_IN_INDEX,NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cash_expense_corrections' ORDER BY INDEX_NAME,SEQ_IN_INDEX");
+        const requiredIndexes = [['PRIMARY',['id'],0],['idx_cash_correction_movement',['movement_id','status'],1],['idx_cash_correction_tenant',['organization_id','status'],1]];
+        if (requiredIndexes.some(([name,fields,unique]) => {
+            const index = indexes.filter(row => row.INDEX_NAME === name);
+            return index.length !== fields.length || index.some((row,i) => row.COLUMN_NAME !== fields[i] || Number(row.NON_UNIQUE) !== unique);
+        })) return { ready: false, reason: 'Un index des corrections de dépenses est absent ou incompatible.', steps: [] };
+        const [keys] = await connection.execute("SELECT COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cash_expense_corrections' AND REFERENCED_TABLE_NAME IS NOT NULL");
+        const required = [['organization_id','organizations'],['movement_id','cash_movements'],['requested_by','users'],['validated_by','users']];
+        if (required.some(([column,table]) => !keys.some(key => key.COLUMN_NAME === column && key.REFERENCED_TABLE_NAME === table && key.REFERENCED_COLUMN_NAME === 'id'))) return { ready: false, reason: 'Une clé étrangère des corrections de dépenses est absente ou incompatible.', steps: [] };
+        return { ready: true, reason: null, steps: [] };
+    },
+    async apply(connection, steps) {
+        for (const step of steps) {
+            if (step.action !== 'create_table') throw Error('Étape de correction de caisse invalide.');
+            await connection.execute(this.definition);
+        }
+    }
+},{
+    id: '2026120302_sale_line_discounts',
+    description: 'Enregistrer les réductions hors taxe par ligne de vente.',
+    definition: 'Add sales_invoice_items.discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0.',
+    async inspect(connection) {
+        const [tables] = await connection.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='sales_invoice_items'");
+        if (!tables.length) return { ready: false, reason: 'La table sales_invoice_items est absente.', steps: [] };
+        const [columns] = await connection.execute("SELECT COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='sales_invoice_items' AND COLUMN_NAME='discount_amount'");
+        if (columns.length && (String(columns[0].COLUMN_TYPE).toLowerCase() !== 'decimal(14,2)' || columns[0].IS_NULLABLE !== 'NO' || Number(columns[0].COLUMN_DEFAULT) !== 0 || columns[0].COLUMN_DEFAULT === null)) return { ready: false, reason: 'La colonne discount_amount possède une définition incompatible.', steps: [] };
+        return { ready: true, reason: null, steps: columns.length ? [] : [{ action: 'add_column', description: 'Ajouter les réductions de ligne ; les anciennes ventes restent sans réduction.' }] };
+    },
+    async apply(connection, steps) {
+        for (const step of steps) {
+            if (step.action !== 'add_column') throw Error('Étape de réduction de vente invalide.');
+            await connection.execute('ALTER TABLE sales_invoice_items ADD COLUMN discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0');
+        }
+    }
 }].map(migration => ({
     ...migration,
     checksum: crypto.createHash('sha256')

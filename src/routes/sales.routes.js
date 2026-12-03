@@ -42,6 +42,7 @@ function validateItems(items){
   if(!item||!validId(item.product_id)||!validQuantity(item.quantity))return 'Un produit ou une quantité de vente est invalide.';
   if(seen.has(Number(item.product_id)))return 'Regroupez chaque produit sur une seule ligne.';
   if(item.prescription_provided!==undefined&&typeof item.prescription_provided!=='boolean')return 'La confirmation d’ordonnance est invalide.';
+  if(item.discount!==undefined&&(!item.discount||typeof item.discount!=='object'||Array.isArray(item.discount)||!['amount','percent'].includes(item.discount.type)||!validMoney(item.discount.value)||(item.discount.type==='percent'&&Number(item.discount.value)>100)))return 'La réduction doit être un montant positif ou un pourcentage compris entre 0 et 100, avec deux décimales au maximum.';
   seen.add(Number(item.product_id));
  }
  return null;
@@ -130,10 +131,15 @@ async function refreshInvoiceStatus(connection,invoiceId){
   'SELECT COALESCE(SUM(ri.refund_amount),0) returned_value FROM sales_return_items ri JOIN sales_returns sr ON sr.id=ri.return_id WHERE sr.invoice_id=?',
   [invoiceId]
  );
+ const [[quantities]]=await connection.execute(
+  'SELECT COALESCE(SUM(returned_quantity<quantity),0) remaining_items,COALESCE(SUM(returned_quantity>0),0) returned_items FROM sales_invoice_items WHERE invoice_id=?',
+  [invoiceId]
+ );
  const netPaid=money(Number(row.paid)-Number(row.refunded)),remainingTotal=money(Number(row.total_amount)-Number(returned.returned_value));
  let status;
- if(remainingTotal<=0)status='returned';
- else if(Number(returned.returned_value)>0)status='partially_returned';
+ if(Number(quantities.remaining_items)===0)status='returned';
+ else if(Number(quantities.returned_items)>0||Number(returned.returned_value)>0||Number(row.refunded)>0)status='partially_returned';
+ else if(remainingTotal<=0)status='paid';
  else if(netPaid<=0)status='issued';
  else if(netPaid+0.001>=remainingTotal)status='paid';
  else status='partially_paid';
@@ -176,9 +182,13 @@ async function createSale(req,res,next){
    const product=byId.get(Number(item.product_id)),quantity=Number(item.quantity),available=Number(product.quantity_on_hand);
    if(quantity>available)throw Object.assign(Error(`Stock insuffisant pour ${product.name} (${available} ${product.unit} disponible(s)).`),{status:409});
    if(product.prescription_required&&(!item.prescription_provided||!prescriptionImage))throw Object.assign(Error(`Confirmez la présentation et joignez une photo de l’ordonnance pour ${product.name}.`),{status:400});
-   const lineSubtotal=roundLine(quantity,product.sale_price),lineTax=money(lineSubtotal*taxRate/100),lineTotal=money(lineSubtotal+lineTax);
+   const gross=roundLine(quantity,product.sale_price);
+   if(!validMoney(gross))throw Object.assign(Error(`Le montant de ${product.name} dépasse la limite autorisée.`),{status:400});
+   const discount=item.discount?(item.discount.type==='percent'?money(gross*Number(item.discount.value)/100):Number(item.discount.value)):0;
+   if(discount>gross)throw Object.assign(Error(`La réduction de ${product.name} dépasse le montant de la ligne.`),{status:400});
+   const lineSubtotal=money(gross-discount),lineTax=money(lineSubtotal*taxRate/100),lineTotal=money(lineSubtotal+lineTax);
    subtotal=money(subtotal+lineSubtotal);
-   prepared.push({product,quantity,lineSubtotal,lineTax,lineTotal,prescriptionProvided:Boolean(item.prescription_provided)});
+   prepared.push({product,quantity,lineSubtotal,lineTax,lineTotal,discount,prescriptionProvided:Boolean(item.prescription_provided)});
    const maximum=product.max_customer_quantity===null?null:Number(product.max_customer_quantity);
    const interval=Math.min(8760,Math.max(0,Math.floor(Number(product.minimum_purchase_interval_hours||0))));
    let priorQuantity=0;
@@ -202,7 +212,7 @@ async function createSale(req,res,next){
    if(maximum!==null&&totalQuantity>maximum)flags.push({type:'quantity_limit',product_id:Number(product.id),product_name:product.name,message:`Quantité cumulée à vérifier : ${totalQuantity} ${product.unit}, seuil configuré ${maximum} ${product.unit}${interval>0?` sur ${interval} h`:''}.`});
   }
   const taxAmount=money(prepared.reduce((sum,line)=>sum+line.lineTax,0)),totalAmount=money(subtotal+taxAmount);
-  if(separate&&totalAmount<=0)throw Object.assign(Error('Une vente à encaisser séparément doit avoir un total strictement positif.'),{status:400});
+  if(!validMoney(subtotal)||!validMoney(taxAmount)||!validMoney(totalAmount))throw Object.assign(Error('Le total de la vente dépasse la limite autorisée.'),{status:400});
   if(body.payments?.some(payment=>payment.method==='insurance'))await validateInsurance(connection,req.tenantId,patientId,Number(body.payments.find(payment=>payment.method==='insurance').insurer_id));
   const [inserted]=await connection.execute(
    `INSERT INTO sales_invoices(organization_id,invoice_number,patient_id,patient_name,subtotal,tax_rate,tax_amount,total_amount,review_flags,notes,created_by,separate_cashier)
@@ -218,9 +228,9 @@ async function createSale(req,res,next){
   for(const line of prepared){
    if(line.product.purchase_cost===undefined)throw Error('Coût d’achat du produit indisponible lors de la vente.');
    await connection.execute(
-    `INSERT INTO sales_invoice_items(invoice_id,product_id,sku,product_name,unit,quantity,unit_price,line_subtotal,line_tax,line_total,prescription_required,prescription_provided,unit_purchase_cost)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    [invoiceId,line.product.id,line.product.sku,line.product.name,line.product.unit,line.quantity,line.product.sale_price,line.lineSubtotal,line.lineTax,line.lineTotal,line.product.prescription_required,line.prescriptionProvided,line.product.purchase_cost]
+    `INSERT INTO sales_invoice_items(invoice_id,product_id,sku,product_name,unit,quantity,unit_price,line_subtotal,line_tax,line_total,prescription_required,prescription_provided,unit_purchase_cost,discount_amount)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [invoiceId,line.product.id,line.product.sku,line.product.name,line.product.unit,line.quantity,line.product.sale_price,line.lineSubtotal,line.lineTax,line.lineTotal,line.product.prescription_required,line.prescriptionProvided,line.product.purchase_cost,line.discount]
    );
    const nextStock=Number(line.product.quantity_on_hand)-line.quantity;
    await connection.execute('UPDATE products SET quantity_on_hand=? WHERE id=? AND organization_id=?',[nextStock,line.product.id,req.tenantId]);
@@ -231,12 +241,13 @@ async function createSale(req,res,next){
    );
   }
   if(body.payments?.length)await addPayments(connection,{tenantId:req.tenantId,userId:req.user.id,invoiceId,patientId,totalAmount,payments:body.payments,session});
-  const status=body.payments?.length?await refreshInvoiceStatus(connection,invoiceId):'issued';
+  const status=body.payments?.length?await refreshInvoiceStatus(connection,invoiceId):totalAmount===0?'paid':'issued';
+  if(totalAmount===0)await connection.execute("UPDATE sales_invoices SET status='paid' WHERE id=?",[invoiceId]);
   await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
    [req.tenantId,req.user.id,'SALE_CREATED','sales_invoice',String(invoiceId),JSON.stringify({invoiceNumber,totalAmount,reviewFlags:flags,separateCashier:separate})]);
   await notifyCashiers(connection,{tenantId:req.tenantId,user:req.user,settings:settings[0]||{},invoiceNumber,totalAmount,status,separate});
   await connection.commit();connection.release();connection=null;
-  res.status(201).json({id:invoiceId,invoice_number:invoiceNumber,subtotal,tax_rate:taxRate,tax_amount:taxAmount,total_amount:totalAmount,status,separate_cashier:separate,review_flags:flags,message:separate?'Vente enregistrée, en attente d’encaissement par un autre utilisateur.':'Vente enregistrée et reçu généré.'});
+  res.status(201).json({id:invoiceId,invoice_number:invoiceNumber,subtotal,discount_amount:money(prepared.reduce((sum,line)=>sum+line.discount,0)),tax_rate:taxRate,tax_amount:taxAmount,total_amount:totalAmount,status,separate_cashier:separate,review_flags:flags,message:separate&&totalAmount>0?'Vente enregistrée, en attente d’encaissement par un autre utilisateur.':'Vente enregistrée et reçu généré.'});
  }catch(error){if(connection){await connection.rollback();connection.release();}if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 }
 
@@ -339,7 +350,7 @@ router.get('/:id',async(req,res,next)=>{
    'SELECT COALESCE(SUM(ri.refund_amount),0) returned_value FROM sales_return_items ri JOIN sales_returns sr ON sr.id=ri.return_id WHERE sr.invoice_id=?',
    [req.params.id]
   );
-  const [items]=await db.execute('SELECT id,invoice_id,product_id,sku,product_name,unit,quantity,returned_quantity,unit_price,line_subtotal,line_tax,line_total,prescription_required,prescription_provided,created_at FROM sales_invoice_items WHERE invoice_id=? ORDER BY id',[req.params.id]);
+  const [items]=await db.execute('SELECT id,invoice_id,product_id,sku,product_name,unit,quantity,returned_quantity,unit_price,line_subtotal,line_tax,line_total,discount_amount,prescription_required,prescription_provided,created_at FROM sales_invoice_items WHERE invoice_id=? ORDER BY id',[req.params.id]);
   const [payments]=await db.execute(
    `SELECT p.id,p.payment_method,p.amount,p.cash_received,p.cash_change,p.insurer_id,p.reference,p.created_at,i.name insurer_name
     FROM sales_payments p LEFT JOIN insurers i ON i.id=p.insurer_id WHERE p.invoice_id=? ORDER BY p.id`,
@@ -427,7 +438,6 @@ router.post('/:id/returns',async(req,res,next)=>{
    if(itemRefund<0)throw Object.assign(Error('Le calcul du remboursement est invalide.'),{status:409});
    refundAmount=money(refundAmount+itemRefund);prepared.push({item,quantity:Number(line.quantity),newReturned,itemRefund,restocked:line.restocked!==false});
   }
-  if(refundAmount<=0)throw Object.assign(Error('Le montant à rembourser doit être positif.'),{status:400});
   const [[collected]]=await connection.execute(
    `SELECT COALESCE((SELECT SUM(amount) FROM sales_payments WHERE invoice_id=?),0) paid,
       COALESCE((SELECT SUM(refund_amount) FROM sales_returns WHERE invoice_id=?),0) refunded`,
@@ -443,6 +453,7 @@ router.post('/:id/returns',async(req,res,next)=>{
    if(refundAmount>Number(insuranceTotals.paid)-Number(insuranceTotals.refunded)+0.001)throw Object.assign(Error('Le remboursement dépasse le montant encaissé pour cet assureur.'),{status:409});
   }
   const received=method==='cash'?money(body.cash_received===undefined?refundAmount:body.cash_received):0;
+  if(refundAmount===0&&received!==0)throw Object.assign(Error('Aucune espèce ne peut être remise pour un retour gratuit.'),{status:400});
   if(method==='cash'&&received<refundAmount)throw Object.assign(Error('Le montant remis en espèces doit couvrir le remboursement.'),{status:400});
   const cashChange=method==='cash'?money(received-refundAmount):0;
   const [inserted]=await connection.execute(
@@ -464,7 +475,7 @@ router.post('/:id/returns',async(req,res,next)=>{
     );
    }
   }
-  await connection.execute(
+  if(refundAmount>0)await connection.execute(
    `INSERT INTO cash_movements(organization_id,session_id,movement_type,payment_method,amount,cash_received,cash_change,description,invoice_id,recorded_by)
     VALUES(?,?,'refund',?,?,?,?,?,?,?)`,
    [req.tenantId,session.id,method,refundAmount,received,cashChange,`Remboursement ${returnNumber}`,invoices[0].id,req.user.id]
