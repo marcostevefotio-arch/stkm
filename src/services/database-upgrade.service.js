@@ -547,6 +547,22 @@ const migrations = [{
         .digest('hex')
 }));
 
+async function inspectMigration(migration, connection) {
+    if (migration.id !== '2026120301_cash_expense_corrections') return migration.inspect(connection);
+    // MariaDB reports string defaults as SQL literals; keep the applied migration's signature unchanged.
+    const compatibleConnection = {
+        async execute(sql, ...params) {
+            const result = await connection.execute(sql, ...params);
+            if (sql === "SELECT COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='cash_expense_corrections'") {
+                return [result[0].map(column => column.COLUMN_NAME === 'status' && column.COLUMN_DEFAULT === "'pending'"
+                    ? { ...column, COLUMN_DEFAULT: 'pending' } : column), ...result.slice(1)];
+            }
+            return result;
+        }
+    };
+    return migration.inspect(compatibleConnection);
+}
+
 function backupError(message, statusCode = 503) {
     const error = new Error(message);
     error.statusCode = statusCode;
@@ -590,7 +606,7 @@ async function recordBuiltInMigration(connection, migrationId) {
 async function verifyBuiltInMigrationSchema(connection, migrationId) {
     const migration = migrations.find(item => item.id === migrationId);
     if (!migration) throw new Error(`Unknown built-in migration: ${migrationId}`);
-    const inspection = await migration.inspect(connection);
+    const inspection = await inspectMigration(migration, connection);
     if (!inspection.ready || inspection.steps.length) {
         throw new Error(inspection.reason || `Le schéma ne correspond pas à la migration ${migrationId}.`);
     }
@@ -610,7 +626,7 @@ async function getStatus(connection = db) {
     const items = [];
     for (const migration of migrations) {
         const record = historyById.get(migration.id);
-        const inspection = await migration.inspect(connection);
+        const inspection = await inspectMigration(migration, connection);
         const checksumMismatch = Boolean(record && record.checksum !== migration.checksum);
         const schemaDrift = Boolean(record && (!inspection.ready || inspection.steps.length));
         items.push({
@@ -752,7 +768,7 @@ async function runMigration({ migrationId, staffId, reviewed, connectionPool = d
             error.statusCode = 409;
             throw error;
         }
-        const inspection = await migration.inspect(connection);
+        const inspection = await inspectMigration(migration, connection);
         if (!inspection.ready) {
             const error = new Error(inspection.reason || 'Les vérifications préalables ont échoué.');
             error.statusCode = 409;

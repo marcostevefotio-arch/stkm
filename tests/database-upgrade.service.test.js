@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { getStatus, runMigration, createDatabaseBackup } = require('../src/services/database-upgrade.service');
+const { getStatus, runMigration, createDatabaseBackup, verifyBuiltInMigrationSchema } = require('../src/services/database-upgrade.service');
 
 function fakeConnection({ history = [], events = [] } = {}) {
     return {
@@ -51,6 +51,50 @@ test('cash correction and sale discount migrations preview additive schema chang
     const discount = status.items.find(item => item.id === '2026120302_sale_line_discounts');
     assert.equal(cash.status,'pending');assert.equal(cash.steps[0].action,'create_table');
     assert.equal(discount.status,'pending');assert.equal(discount.steps[0].action,'add_column');
+});
+
+test('cash correction inspection accepts MySQL and MariaDB defaults without hiding incompatible schemas', async () => {
+    const id = '2026120301_cash_expense_corrections';
+    const checksum = (await getStatus(fakeConnection())).items.find(item => item.id === id).checksum;
+    for (const [defaultValue, autoIncrement, expectedStatus] of [
+        ['pending', 'auto_increment', 'applied'],
+        ["'pending'", 'auto_increment', 'applied'],
+        ["'approved'", 'auto_increment', 'schema_drift'],
+        [null, 'auto_increment', 'schema_drift'],
+        ["'pending'", '', 'schema_drift']
+    ]) {
+        const connection = fakeConnection({ history: [{ migration_id: id, checksum }] });
+        const execute = connection.execute.bind(connection);
+        connection.execute = async (sql, values) => {
+            if (sql.includes("TABLE_NAME='cash_expense_corrections'") && sql.includes('SELECT TABLE_NAME')) return [[{ TABLE_NAME:'cash_expense_corrections', ENGINE:'InnoDB' }], []];
+            if (sql.includes("TABLE_NAME='cash_expense_corrections'") && sql.includes('information_schema.COLUMNS')) {
+                const types = { id:'bigint unsigned', organization_id:'bigint unsigned', movement_id:'bigint unsigned', requested_by:'bigint unsigned', old_amount:'decimal(14,2)', new_amount:'decimal(14,2)', reason:'varchar(500)', status:"enum('pending','approved','rejected')", validated_by:'bigint unsigned', validated_at:'timestamp', decision_note:'varchar(500)', created_at:'timestamp' };
+                return [Object.entries(types).map(([name,type]) => ({
+                    COLUMN_NAME:name, COLUMN_TYPE:type,
+                    IS_NULLABLE:['validated_by','validated_at','decision_note'].includes(name) ? 'YES' : 'NO',
+                    COLUMN_DEFAULT:name === 'status' ? defaultValue : null,
+                    EXTRA:name === 'id' ? autoIncrement : ''
+                })), []];
+            }
+            if (sql.includes("TABLE_NAME='cash_expense_corrections'") && sql.includes('information_schema.STATISTICS')) {
+                return [[
+                    { INDEX_NAME:'PRIMARY', COLUMN_NAME:'id', NON_UNIQUE:0 },
+                    { INDEX_NAME:'idx_cash_correction_movement', COLUMN_NAME:'movement_id', NON_UNIQUE:1 },
+                    { INDEX_NAME:'idx_cash_correction_movement', COLUMN_NAME:'status', NON_UNIQUE:1 },
+                    { INDEX_NAME:'idx_cash_correction_tenant', COLUMN_NAME:'organization_id', NON_UNIQUE:1 },
+                    { INDEX_NAME:'idx_cash_correction_tenant', COLUMN_NAME:'status', NON_UNIQUE:1 }
+                ], []];
+            }
+            if (sql.includes("TABLE_NAME='cash_expense_corrections'") && sql.includes('information_schema.KEY_COLUMN_USAGE')) {
+                return [[['organization_id','organizations'],['movement_id','cash_movements'],['requested_by','users'],['validated_by','users']].map(([column,table]) => ({ COLUMN_NAME:column, REFERENCED_TABLE_NAME:table, REFERENCED_COLUMN_NAME:'id' })), []];
+            }
+            return execute(sql, values);
+        };
+        const item = (await getStatus(connection)).items.find(entry => entry.id === id);
+        assert.equal(item.status, expectedStatus);
+        if (expectedStatus === 'applied') await verifyBuiltInMigrationSchema(connection, id);
+        else await assert.rejects(verifyBuiltInMigrationSchema(connection, id), /statut par défaut/);
+    }
 });
 
 test('cash correction and sale discount DDL runs only after a verified backup', async () => {
