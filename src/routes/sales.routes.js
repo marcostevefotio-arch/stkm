@@ -257,7 +257,8 @@ router.get('/',async(req,res,next)=>{
   const [rows]=await db.execute(
    `SELECT i.id,i.invoice_number,i.patient_id,i.patient_name,i.subtotal,i.tax_rate,i.tax_amount,i.total_amount,i.status,i.review_flags,i.created_at,
       COALESCE((SELECT SUM(p.amount) FROM sales_payments p WHERE p.invoice_id=i.id),0) paid_amount,
-      COALESCE((SELECT SUM(r.refund_amount) FROM sales_returns r WHERE r.invoice_id=i.id),0) refunded_amount
+      COALESCE((SELECT SUM(r.refund_amount) FROM sales_returns r WHERE r.invoice_id=i.id),0) refunded_amount,
+      COALESCE((SELECT SUM(ri.refund_amount) FROM sales_return_items ri JOIN sales_returns sr ON sr.id=ri.return_id WHERE sr.invoice_id=i.id),0) returned_value
     FROM sales_invoices i WHERE i.organization_id=? ORDER BY i.created_at DESC LIMIT 500`,
    [req.tenantId]
   );
@@ -358,6 +359,7 @@ router.get('/:id',async(req,res,next)=>{
   );
   const [returns]=await db.execute(
    `SELECT r.id,r.return_number,r.refund_amount,r.refund_method,r.cash_received,r.cash_change,r.insurer_id,i.name insurer_name,r.reason,r.created_at,
+      r.refund_amount-COALESCE((SELECT SUM(ri.refund_amount) FROM sales_return_items ri WHERE ri.return_id=r.id),0) unallocated_refund,
       COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('product_name',si.product_name,'quantity',ri.quantity,'refund_amount',ri.refund_amount,'restocked',ri.restocked))
        FROM sales_return_items ri JOIN sales_invoice_items si ON si.id=ri.invoice_item_id WHERE ri.return_id=r.id),JSON_ARRAY()) items
     FROM sales_returns r LEFT JOIN insurers i ON i.id=r.insurer_id WHERE r.invoice_id=? ORDER BY r.id DESC`,

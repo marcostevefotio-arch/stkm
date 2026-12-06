@@ -80,6 +80,18 @@ test('read-only staff cannot change clients, tokens or staff', async t => {
     assert.equal(writes, 0);
 });
 
+test('only support and platform administrators may approve product deletion', async t => {
+    let connections = 0;
+    mockDb(t, async sql => [sql.includes('FROM platform_staff WHERE id') ? [staffRow('BILLING')] : [], []]);
+    const original = db.getConnection;
+    db.getConnection = async () => { connections++; throw Error('Unexpected database access'); };
+    t.after(() => { db.getConnection = original; });
+    const url = await listen(t, portalRoutes);
+    const response = await fetch(`${url}/support/3/approve-product-deletion`, { method: 'POST', headers: { Authorization: `Bearer ${staffToken()}` } });
+    assert.equal(response.status, 403);
+    assert.equal(connections, 0);
+});
+
 test('support staff can reply to a ticket as staff without touching users', async t => {
     const inserts = [];
     mockDb(t, async (sql, values) => {

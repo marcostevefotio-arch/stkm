@@ -10,6 +10,7 @@ const { MODULES, MODULE_KEYS, INTERVALS, getPlanModules, isIncludedModule, withI
 const { resetTrialData, RESET_MODULES } = require('../services/trial-reset.service');
 const { getSubscriptionReceipt } = require('../services/subscription-receipt.service');
 const tenantBackups = require('../services/tenant-backup.service');
+const productDeletion = require('../services/product-deletion.service');
 const { DOCUMENTS: LEGAL_DOCUMENTS, loadLegalSettings, normalizeLegalSettings } = require('../config/legal-documents');
 const { STAFF_ROLES, canWrite, portalSecret, generateApiToken, validateShifts, isOnDuty, normalizeTime } = require('../config/portal-access');
 
@@ -957,8 +958,15 @@ router.get('/support/:id', async (req, res, next) => {
             `SELECT m.id,m.message,m.created_at,(m.staff_id IS NOT NULL) is_staff,COALESCE(ps.full_name,u.full_name) full_name
              FROM support_ticket_messages m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN platform_staff ps ON ps.id=m.staff_id WHERE m.ticket_id=? ORDER BY m.id`, [req.params.id]);
         const [feedback] = await db.execute('SELECT rating,comment,created_at FROM support_ticket_feedback WHERE ticket_id=? LIMIT 1', [req.params.id]);
-        res.json({ ticket: tickets[0], messages, feedback: feedback[0] || null });
+        const deletionRequest = await productDeletion.getRequest(db, tickets[0].id, tickets[0].organization_id);
+        res.json({ ticket: tickets[0], messages, feedback: feedback[0] || null, deletionRequest });
     } catch (error) { next(error); }
+});
+
+router.post('/support/:id/approve-product-deletion', requireWrite('support'), async (req, res, next) => {
+    if (!validId(req.params.id)) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try { res.json(await productDeletion.approveDeletion(req.params.id, { staffId: req.staff.id, admin: req.staff.role === 'PLATFORM_ADMIN' })); }
+    catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
 });
 
 router.post('/support/:id/claim', requireWrite('support'), async (req, res, next) => {

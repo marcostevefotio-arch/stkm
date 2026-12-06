@@ -1,9 +1,14 @@
 const r=require('express').Router(),db=require('../config/database'),QR=require('qrcode'),{audit}=require('../services/audit.service'),{requireRole}=require('../middleware/auth');
 const canManageInventory=requireRole('OWNER','ADMIN','STOREKEEPER');
 const {requireModuleAccess}=require('../middleware/module-access');
+const productDeletion=require('../services/product-deletion.service');
 r.use(requireModuleAccess('stock'));
 r.get('/',async(req,res,next)=>{try{const [rows]=await db.execute('SELECT id,sku,name,category,unit,quantity_on_hand,reorder_level,sale_price,purchase_cost,barcode,prescription_required,max_customer_quantity,minimum_purchase_interval_hours FROM products WHERE organization_id=? AND is_active=1 ORDER BY name',[req.tenantId]);res.json(rows);}catch(e){next(e);}});
 const validId=value=>(typeof value==='number'||typeof value==='string'&&value.trim()!=='')&&Number.isSafeInteger(Number(value))&&Number(value)>0;
+r.post('/deletion-requests',requireRole('OWNER','ADMIN'),async(req,res,next)=>{
+ try{res.status(201).json(await productDeletion.requestDeletion(req,req.body));}
+ catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
+});
 r.post('/labels',canManageInventory,async(req,res,next)=>{
  const {ids,format}=req.body||{};
  if(!Array.isArray(ids)||ids.length<1||ids.length>1000||ids.some(id=>!validId(id))||new Set(ids.map(Number)).size!==ids.length)return res.status(400).json({error:'Sélectionnez entre 1 et 1 000 produits sans doublon.'});

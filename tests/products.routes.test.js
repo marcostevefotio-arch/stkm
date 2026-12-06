@@ -14,6 +14,15 @@ async function listen(t,role='ADMIN'){
  return `http://127.0.0.1:${server.address().port}/api/products`;
 }
 
+test('only owners and administrators can request product deletion',async t=>{
+ const original=db.getConnection;let calls=0;
+ db.getConnection=async()=>{calls++;throw Error('Database should not be called');};
+ t.after(()=>{db.getConnection=original;});
+ const response=await fetch(`${await listen(t,'STOREKEEPER')}/deletion-requests`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'product',product_id:8,reason:'Suppression nécessaire'})});
+ assert.equal(response.status,403);
+ assert.equal(calls,0);
+});
+
 test('permanent product deletion requires an administrator and preserves history and stock',async(t)=>{
  const original=db.getConnection;
  let mode='empty',commits=0,rollbacks=0,auditValues;

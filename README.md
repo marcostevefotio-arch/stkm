@@ -100,6 +100,10 @@ Le catalogue affiche le coût moyen d'achat HT lorsqu'il est connu, le prix de v
 
 Le propriétaire ou un administrateur peut supprimer définitivement un produit sans stock ni historique de stock, d'achat ou de vente. Sinon, il reste possible de l'archiver afin de préserver l'historique.
 
+Depuis le catalogue, le propriétaire ou l'administrateur peut aussi demander au support la suppression définitive d'un produit ou de tous les produits d'une catégorie, y compris les produits archivés et ceux ayant du stock ou un historique. La liste de la catégorie est figée au moment de la demande. Le support ou l'administrateur plateforme examine le ticket et confirme explicitement l'exécution ; la demande seule ne supprime rien.
+
+La validation supprime les produits, leurs mouvements et corrections, ainsi que leurs lignes d'achat, de vente et de retour. Les autres lignes sont conservées et les totaux des factures et états des commandes sont recalculés. Les paiements, remboursements et mouvements de caisse réellement enregistrés ne sont pas modifiés ; les factures peuvent rester vides et présenter un trop-perçu à régulariser. Les remboursements dont la ligne a disparu restent visibles avec leur écart sur le reçu et dans les rapports. Aucun remboursement n'est déclenché automatiquement. Cette opération irréversible modifie les rapports historiques ; vérifiez les conséquences et disposez d'une sauvegarde avant validation.
+
 Sur une base existante, prévisualisez puis appliquez après sauvegarde les migrations `2026120301_cash_expense_corrections` et `2026120302_sale_line_discounts` depuis le portail employé avant d'utiliser cette version. `npm run db:init` prépare ces évolutions sur une nouvelle base.
 
 En caisse, un utilisateur autorisé peut demander la modification du montant d'une dépense de la session ouverte en indiquant un motif. Un propriétaire ou administrateur distinct accepte ou rejette la demande. Le montant reste inchangé avant validation ; la clôture est bloquée tant qu'une demande est en attente. L'ancien montant, le nouveau, le motif et les intervenants sont conservés dans la correction et l'audit.

@@ -5,6 +5,7 @@ const bcrypt=require('bcryptjs');
 const {randomBytes}=require('crypto');
 const {ALL_MODULES,MODULE_KEYS,PRICE_COLUMNS,getPlanModules,parseJson}=require('../config/pricing');
 const {recordPaidInvoiceCommission}=require('../services/partner-commission.service');
+const productDeletion=require('../services/product-deletion.service');
 
 router.use(requireRole('SUPER_ADMIN'));
 
@@ -589,8 +590,15 @@ router.get('/support-requests/:id',async(req,res,next)=>{
     WHERE m.ticket_id=? AND m.organization_id=? ORDER BY m.created_at,m.id`,
    [tickets[0].id,tickets[0].organization_id]
   );
-  res.json({ticket:tickets[0],messages});
+  const deletionRequest=await productDeletion.getRequest(db,tickets[0].id,tickets[0].organization_id);
+  res.json({ticket:tickets[0],messages,deletionRequest});
  }catch(error){next(error);}
+});
+
+router.post('/support-requests/:id/approve-product-deletion',async(req,res,next)=>{
+ if(!validId(req.params.id))return res.status(400).json({error:'Identifiant invalide.'});
+ try{res.json(await productDeletion.approveDeletion(req.params.id,{userId:req.user.id}));}
+ catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 });
 
 router.post('/support-requests/:id/messages',async(req,res,next)=>{

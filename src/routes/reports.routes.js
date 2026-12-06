@@ -24,7 +24,8 @@ router.get('/',async(req,res,next)=>{
     [tenantId,lookback]
    ),
    db.execute(
-    `SELECT DATE_FORMAT(sr.created_at,'%Y-%m-%d') AS report_date,COALESCE(SUM(sr.refund_amount),0) AS refunds
+    `SELECT DATE_FORMAT(sr.created_at,'%Y-%m-%d') AS report_date,COALESCE(SUM(sr.refund_amount),0) AS refunds,
+            COALESCE(SUM(sr.refund_amount-COALESCE((SELECT SUM(ri.refund_amount) FROM sales_return_items ri WHERE ri.return_id=sr.id),0)),0) AS unallocated_refunds
      FROM sales_returns sr
      JOIN sales_invoices si ON si.id=sr.invoice_id AND si.organization_id=?
      WHERE sr.created_at>=DATE_SUB(CURDATE(),INTERVAL ? DAY)
