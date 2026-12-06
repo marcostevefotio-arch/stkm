@@ -6,6 +6,7 @@ r.use(requireModuleAccess('stock'));
 r.get('/',async(req,res,next)=>{try{const [rows]=await db.execute('SELECT id,sku,name,category,unit,quantity_on_hand,reorder_level,sale_price,purchase_cost,barcode,prescription_required,max_customer_quantity,minimum_purchase_interval_hours FROM products WHERE organization_id=? AND is_active=1 ORDER BY name',[req.tenantId]);res.json(rows);}catch(e){next(e);}});
 const validId=value=>(typeof value==='number'||typeof value==='string'&&value.trim()!=='')&&Number.isSafeInteger(Number(value))&&Number(value)>0;
 r.post('/deletion-requests',requireRole('OWNER','ADMIN'),async(req,res,next)=>{
+ if(req.body?.type!=='category')return res.status(400).json({error:'Cette demande est réservée aux catégories.'});
  try{res.status(201).json(await productDeletion.requestDeletion(req,req.body));}
  catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 });
@@ -98,23 +99,7 @@ r.delete('/:id',canManageInventory,async(req,res,next)=>{try{const [x]=await db.
  }catch(e){next(e);}});
 r.delete('/:id/permanent',requireRole('OWNER','ADMIN'),async(req,res,next)=>{
  if(!validId(req.params.id))return res.status(400).json({error:'Produit invalide.'});
- let connection;
- try{
-  connection=await db.getConnection();await connection.beginTransaction();
-  const [products]=await connection.execute('SELECT id,sku,name,quantity_on_hand FROM products WHERE id=? AND organization_id=? FOR UPDATE',[req.params.id,req.tenantId]);
-  if(!products.length)throw Object.assign(Error('Produit introuvable.'),{status:404});
-  const product=products[0];
-  if(Number(product.quantity_on_hand)!==0)throw Object.assign(Error('Un produit avec du stock ne peut pas être supprimé définitivement.'),{status:409});
-  await connection.execute('DELETE FROM products WHERE id=? AND organization_id=?',[product.id,req.tenantId]);
-  await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
-   [req.tenantId,req.user.id,'PRODUCT_DELETED','product',String(product.id),JSON.stringify({sku:product.sku,name:product.name})]);
-  await connection.commit();connection.release();connection=null;
-  res.json({message:'Produit supprimé définitivement.'});
- }catch(error){
-  if(connection){await connection.rollback();connection.release();}
-  if(error.code==='ER_ROW_IS_REFERENCED_2')return res.status(409).json({error:'Ce produit possède un historique de stock, d’achat ou de vente et ne peut pas être supprimé. Vous pouvez l’archiver.'});
-  if(error.status)return res.status(error.status).json({error:error.message});
-  next(error);
- }
+ try{res.json(await productDeletion.deleteDirectly(req.tenantId,req.user.id,req.params.id));}
+ catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 });
 module.exports=r;

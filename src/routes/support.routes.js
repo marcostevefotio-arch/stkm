@@ -1,6 +1,9 @@
 const router=require('express').Router();
 const db=require('../config/database');
 const {randomBytes}=require('crypto');
+const {requireRole}=require('../middleware/auth');
+const productDeletion=require('../services/product-deletion.service');
+const canRequestProductDeletion=requireRole('CASHIER','STOREKEEPER','PHARMACIST');
 
 const isAdministrator=req=>['OWNER','ADMIN'].includes(req.user?.role);
 const validId=value=>/^[1-9]\d{0,19}$/.test(String(value||''));
@@ -35,6 +38,24 @@ router.get('/trainings',async(req,res,next)=>{
   const [items]=await db.execute('SELECT id,title,description,url,format FROM platform_trainings WHERE is_active=TRUE ORDER BY sort_order,id');
   res.json(items);
  }catch(error){next(error);}
+});
+
+router.get('/product-deletion-products',canRequestProductDeletion,async(req,res,next)=>{
+ try{
+  const [products]=await db.execute('SELECT id,sku,name FROM products WHERE organization_id=? AND is_active=1 ORDER BY name,id',[req.tenantId]);
+  res.json(products);
+ }catch(error){next(error);}
+});
+
+router.post('/product-deletion-requests',canRequestProductDeletion,async(req,res,next)=>{
+ try{res.status(201).json(await productDeletion.requestDeletion(req,{type:'product',product_id:req.body?.product_id,reason:req.body?.reason}));}
+ catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
+});
+
+router.post('/:id/approve-product-deletion',requireRole('OWNER','ADMIN'),async(req,res,next)=>{
+ if(!validId(req.params.id))return res.status(400).json({error:'Identifiant invalide.'});
+ try{res.json(await productDeletion.approveDeletion(req.params.id,{scope:'tenant',tenantId:req.tenantId,userId:req.user.id}));}
+ catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 });
 
 router.get('/',async(req,res,next)=>{
@@ -198,7 +219,8 @@ router.get('/:id',async(req,res,next)=>{
    [req.params.id,req.tenantId]
   );
   const [feedback]=await db.execute('SELECT rating,comment,created_at FROM support_ticket_feedback WHERE ticket_id=? LIMIT 1',[req.params.id]);
-  res.json({ticket:tickets[0],messages,feedback:feedback[0]||null});
+  const deletionRequest=await productDeletion.getRequest(db,tickets[0].id,req.tenantId);
+  res.json({ticket:tickets[0],messages,feedback:feedback[0]||null,deletionRequest});
  }catch(error){next(error);}
 });
 

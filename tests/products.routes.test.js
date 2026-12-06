@@ -14,23 +14,24 @@ async function listen(t,role='ADMIN'){
  return `http://127.0.0.1:${server.address().port}/api/products`;
 }
 
-test('only owners and administrators can request product deletion',async t=>{
+test('only owners and administrators can request category deletion',async t=>{
  const original=db.getConnection;let calls=0;
  db.getConnection=async()=>{calls++;throw Error('Database should not be called');};
  t.after(()=>{db.getConnection=original;});
- const response=await fetch(`${await listen(t,'STOREKEEPER')}/deletion-requests`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'product',product_id:8,reason:'Suppression nécessaire'})});
+ const response=await fetch(`${await listen(t,'STOREKEEPER')}/deletion-requests`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'category',category:'Cat',reason:'Suppression nécessaire'})});
  assert.equal(response.status,403);
  assert.equal(calls,0);
 });
 
-test('permanent product deletion requires an administrator and preserves history and stock',async(t)=>{
+test('permanent product deletion requires an administrator and deletes linked history atomically',async(t)=>{
  const original=db.getConnection;
- let mode='empty',commits=0,rollbacks=0,auditValues;
+ let commits=0,auditValues;
  db.getConnection=async()=>({
-  beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{rollbacks++;},release:()=>{},
+  beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{},release:()=>{},
   execute:async(sql,values)=>{
-   if(sql.startsWith('SELECT id,sku,name,quantity_on_hand'))return [[{id:8,sku:'S8',name:'Produit',quantity_on_hand:mode==='stock'?1:0}],[]];
-   if(sql.startsWith('DELETE FROM products')&&mode==='history')throw Object.assign(Error('referenced'),{code:'ER_ROW_IS_REFERENCED_2'});
+   if(sql.startsWith('SELECT id,sku,name,category'))return [[{id:8,sku:'S8',name:'Produit',category:'Cat'}],[]];
+   if(sql.startsWith('SELECT id,sku,name FROM products'))return [[{id:8,sku:'S8',name:'Produit'}],[]];
+   if(sql.startsWith('SELECT id,status'))return [[],[]];
    if(sql.startsWith('INSERT INTO audit_logs'))auditValues=values;
    return [{affectedRows:1},[]];
   }
@@ -40,11 +41,9 @@ test('permanent product deletion requires an administrator and preserves history
  const remove=url=>fetch(`${url}/8/permanent`,{method:'DELETE'});
  const forbidden=await remove(await listen(t,'STOREKEEPER'));
  assert.equal(forbidden.status,403);
- mode='stock';assert.equal((await remove(adminUrl)).status,409);
- mode='history';assert.equal((await remove(adminUrl)).status,409);
- mode='empty';assert.equal((await remove(adminUrl)).status,200);
- assert.equal(commits,1);assert.equal(rollbacks,2);
- assert.deepEqual(auditValues,[42,7,'PRODUCT_DELETED','product','8',JSON.stringify({sku:'S8',name:'Produit'})]);
+ assert.equal((await remove(adminUrl)).status,200);
+ assert.equal(commits,1);
+ assert.deepEqual(auditValues,[42,7,'PRODUCT_DELETED','product','8',JSON.stringify({products:[{id:8,sku:'S8',name:'Produit',category:'Cat'}],invoiceIds:[],orderIds:[]})]);
 });
 
 test('product sale-safety rules reject invalid values before database access',async(t)=>{

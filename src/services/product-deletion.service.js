@@ -22,12 +22,16 @@ async function requestDeletion(req, body) {
   if (!products.length) throw failure('Aucun produit trouvé.', 404);
   const title = type === 'product' ? `produit ${products[0].name} (${products[0].sku})` : `catégorie ${body.category.trim()}`;
   const subject = `Suppression définitive : ${title}`.slice(0, 190);
-  const message = `Demande de suppression définitive : ${title}.\n${products.length} produit(s), y compris les produits archivés, sélectionnés à la demande.\nMotif : ${reason}\nLes lignes et mouvements liés seront supprimés ; paiements et remboursements réels seront conservés.`;
+  const message = `Demande de suppression définitive : ${title}.\n${products.length} produit(s), y compris les produits archivés, sélectionnés à la demande.\nMotif : ${reason}\n${type === 'product' ? 'Validation par le propriétaire ou un administrateur de l’établissement.' : 'Validation par le support technique.'}\nLes lignes et mouvements liés seront supprimés ; paiements et remboursements réels seront conservés.`;
   const [result] = await connection.execute('INSERT INTO support_tickets(organization_id,user_id,subject,message,status) VALUES(?,?,?,?,?)', [req.tenantId, req.user.id, subject, message, 'open']);
   await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
    [req.tenantId, req.user.id, requestAction, 'support_ticket', String(result.insertId), JSON.stringify({ type, products })]);
+  if (type === 'product') await connection.execute(
+   `INSERT INTO notifications(organization_id,title,message,audience,recipient_user_id,created_by)
+    SELECT ?,?,?, 'user',id,? FROM users WHERE organization_id=? AND role IN ('OWNER','ADMIN') AND is_active=TRUE`,
+   [req.tenantId, 'Demande de suppression de produit', `Une demande attend votre décision dans Assistance > Mes demandes : ${title}.`, req.user.id, req.tenantId]);
   await connection.commit();
-  return { id: result.insertId, message: 'Demande de suppression envoyée au support. Aucune donnée n’a encore été supprimée.' };
+  return { id: result.insertId, message: type === 'product' ? 'Demande envoyée au propriétaire et aux administrateurs. Aucune donnée n’a encore été supprimée.' : 'Demande de suppression envoyée au support. Aucune donnée n’a encore été supprimée.' };
  } catch (error) {
   await connection.rollback();
   throw error;
@@ -42,21 +46,9 @@ async function getRequest(connection, ticketId, tenantId) {
  return rows.length ? parseDetails(rows[0].details_json) : null;
 }
 
-async function approveDeletion(ticketId, actor) {
- const connection = await db.getConnection();
- try {
-  await connection.beginTransaction();
-  const [tickets] = await connection.execute('SELECT id,organization_id,status,assigned_staff_id FROM support_tickets WHERE id=? AND support_token IS NULL FOR UPDATE', [ticketId]);
-  if (!tickets.length) throw failure('Demande introuvable.', 404);
-  const ticket = tickets[0];
-  if (ticket.status === 'closed') throw failure('Cette demande est clôturée.', 409);
-  if (actor.staffId && ticket.assigned_staff_id && String(ticket.assigned_staff_id) !== String(actor.staffId) && !actor.admin) throw failure('Cette demande est prise en charge par un autre employé.', 403);
-  const request = await getRequest(connection, ticket.id, ticket.organization_id);
-  if (!request || !Array.isArray(request.products) || !request.products.length || request.products.some(p => !/^[1-9]\d{0,14}$/.test(String(p.id)))) throw failure('Demande de suppression introuvable ou invalide.', 409);
-  const [previous] = await connection.execute('SELECT id FROM audit_logs WHERE organization_id=? AND entity_type=? AND entity_id=? AND action=? LIMIT 1', [ticket.organization_id, 'support_ticket', String(ticket.id), decisionAction]);
-  if (previous.length) throw failure('Cette demande a déjà été exécutée.', 409);
+async function deleteProducts(connection, tenantId, request) {
   const ids = request.products.map(p => String(p.id)), marks = ids.map(() => '?').join(',');
-  const values = [ticket.organization_id, ...ids];
+  const values = [tenantId, ...ids];
   const [products] = await connection.execute(`SELECT id,sku,name FROM products WHERE organization_id=? AND id IN (${marks}) ORDER BY id FOR UPDATE`, values);
   if (products.length !== ids.length) throw failure('La sélection a changé : au moins un produit a déjà été supprimé. Créez une nouvelle demande.', 409);
   const [invoices] = await connection.execute(
@@ -90,22 +82,59 @@ async function approveDeletion(ticketId, actor) {
     else status = 'issued';
    }
    await connection.execute('UPDATE sales_invoices SET subtotal=?,tax_amount=?,total_amount=?,review_flags=?,status=? WHERE id=? AND organization_id=?',
-    [lines.subtotal, lines.tax, lines.total, remainingFlags?.length ? JSON.stringify(remainingFlags) : null, status, invoice.id, ticket.organization_id]);
+    [lines.subtotal, lines.tax, lines.total, remainingFlags?.length ? JSON.stringify(remainingFlags) : null, status, invoice.id, tenantId]);
   }
   for (const order of orders) if (!['draft', 'cancelled'].includes(order.status)) {
    const [[lines]] = await connection.execute(
     'SELECT COUNT(*) line_count,COALESCE(SUM(quantity_received<quantity_ordered),0) pending,COALESCE(SUM(quantity_received>0),0) received FROM purchase_order_items WHERE purchase_order_id=?', [order.id]);
    const status = !Number(lines.line_count) ? 'cancelled' : !Number(lines.pending) ? 'received' : Number(lines.received) ? 'partially_received' : 'ordered';
-   await connection.execute('UPDATE purchase_orders SET status=? WHERE id=? AND organization_id=?', [status, order.id, ticket.organization_id]);
+   await connection.execute('UPDATE purchase_orders SET status=? WHERE id=? AND organization_id=?', [status, order.id, tenantId]);
   }
   await connection.execute(`DELETE FROM products WHERE organization_id=? AND id IN (${marks})`, values);
-  const details = JSON.stringify({ products: request.products, invoiceIds: invoices.map(i => i.id), orderIds: orders.map(o => o.id), staffId: actor.staffId || null });
+  return { products: request.products, invoiceIds: invoices.map(i => i.id), orderIds: orders.map(o => o.id) };
+}
+
+async function deleteDirectly(tenantId, userId, productId) {
+ const connection = await db.getConnection();
+ try {
+  await connection.beginTransaction();
+  const [products] = await connection.execute('SELECT id,sku,name,category FROM products WHERE organization_id=? AND id=? FOR UPDATE', [tenantId, productId]);
+  if (!products.length) throw failure('Produit introuvable.', 404);
+  const details = await deleteProducts(connection, tenantId, { products });
+  await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
+   [tenantId, userId, 'PRODUCT_DELETED', 'product', String(productId), JSON.stringify(details)]);
+  await connection.commit();
+  return { message: 'Produit supprimé définitivement. Vérifiez les factures et les trop-perçus éventuels.' };
+ } catch (error) {
+  await connection.rollback();
+  throw error;
+ } finally { connection.release(); }
+}
+
+async function approveDeletion(ticketId, actor) {
+ const connection = await db.getConnection();
+ try {
+  await connection.beginTransaction();
+  const [tickets] = await connection.execute('SELECT id,organization_id,status,assigned_staff_id,user_id FROM support_tickets WHERE id=? AND support_token IS NULL FOR UPDATE', [ticketId]);
+  if (!tickets.length || (actor.scope === 'tenant' && String(tickets[0].organization_id) !== String(actor.tenantId))) throw failure('Demande introuvable.', 404);
+  const ticket = tickets[0];
+  if (ticket.status === 'closed') throw failure('Cette demande est clôturée.', 409);
+  if (actor.staffId && ticket.assigned_staff_id && String(ticket.assigned_staff_id) !== String(actor.staffId) && !actor.admin) throw failure('Cette demande est prise en charge par un autre employé.', 403);
+  const request = await getRequest(connection, ticket.id, ticket.organization_id);
+  if (!request || !['product', 'category'].includes(request.type) || !Array.isArray(request.products) || !request.products.length || request.products.some(p => !/^[1-9]\d{0,14}$/.test(String(p.id))) || (request.type === 'product' && request.products.length !== 1)) throw failure('Demande de suppression introuvable ou invalide.', 409);
+  if ((request.type === 'product' && actor.scope !== 'tenant') || (request.type === 'category' && actor.scope !== 'platform')) throw failure('Cette demande doit être validée par les personnes autorisées.', 403);
+  const [previous] = await connection.execute('SELECT id FROM audit_logs WHERE organization_id=? AND entity_type=? AND entity_id=? AND action=? LIMIT 1', [ticket.organization_id, 'support_ticket', String(ticket.id), decisionAction]);
+  if (previous.length) throw failure('Cette demande a déjà été exécutée.', 409);
+  const details = JSON.stringify({ ...await deleteProducts(connection, ticket.organization_id, request), staffId: actor.staffId || null });
   await connection.execute('INSERT INTO audit_logs(organization_id,user_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
    [ticket.organization_id, actor.userId || null, decisionAction, 'support_ticket', String(ticket.id), details]);
   if (actor.staffId) await connection.execute('INSERT INTO platform_audit_logs(staff_id,organization_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)',
    [actor.staffId, ticket.organization_id, decisionAction, 'support_ticket', String(ticket.id), details]);
   await connection.execute('INSERT INTO support_ticket_messages(organization_id,ticket_id,user_id,staff_id,message) VALUES(?,?,?,?,?)',
    [ticket.organization_id, ticket.id, actor.userId || null, actor.staffId || null, 'Suppression définitive exécutée. Les paiements et remboursements réels ont été conservés ; vérifiez les éventuels trop-perçus et écarts de retour sur les factures concernées.']);
+  if (actor.scope === 'tenant') await connection.execute(
+   "INSERT INTO notifications(organization_id,title,message,audience,recipient_user_id,created_by) VALUES(?,?,?,'user',?,?)",
+   [ticket.organization_id, 'Suppression de produit validée', 'Votre demande a été validée et le produit supprimé. Consultez Assistance > Mes demandes.', ticket.user_id, actor.userId]);
   await connection.execute("UPDATE support_tickets SET status='closed',closed_at=NOW() WHERE id=?", [ticket.id]);
   await connection.commit();
   return { message: 'Suppression exécutée. Vérifiez les factures et les trop-perçus éventuels.' };
@@ -115,4 +144,4 @@ async function approveDeletion(ticketId, actor) {
  } finally { connection.release(); }
 }
 
-module.exports = { requestDeletion, getRequest, approveDeletion };
+module.exports = { requestDeletion, getRequest, approveDeletion, deleteDirectly };

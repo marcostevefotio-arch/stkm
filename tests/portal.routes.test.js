@@ -80,7 +80,7 @@ test('read-only staff cannot change clients, tokens or staff', async t => {
     assert.equal(writes, 0);
 });
 
-test('only support and platform administrators may approve product deletion', async t => {
+test('billing staff cannot approve category deletion', async t => {
     let connections = 0;
     mockDb(t, async sql => [sql.includes('FROM platform_staff WHERE id') ? [staffRow('BILLING')] : [], []]);
     const original = db.getConnection;
@@ -90,6 +90,62 @@ test('only support and platform administrators may approve product deletion', as
     const response = await fetch(`${url}/support/3/approve-product-deletion`, { method: 'POST', headers: { Authorization: `Bearer ${staffToken()}` } });
     assert.equal(response.status, 403);
     assert.equal(connections, 0);
+});
+
+test('internal product requests are hidden from platform support', async t => {
+    mockDb(t, async sql => {
+        if (sql.includes('FROM platform_staff WHERE id')) return [[staffRow('SUPPORT')], []];
+        if (sql.includes("JSON_EXTRACT(details_json,'$.type')")) return [[{ id: 1 }], []];
+        throw Error('Internal requests must not be loaded');
+    });
+    const url = await listen(t, portalRoutes);
+    for (const method of ['GET', 'POST']) {
+        const path = method === 'GET' ? '/support/3' : '/support/3/approve-product-deletion';
+        assert.equal((await fetch(`${url}${path}`, { method, headers: { Authorization: `Bearer ${staffToken()}` } })).status, 404);
+    }
+});
+
+test('portal overview and support queue handle mixed MySQL collations', { skip: process.env.PORTAL_MYSQL_INTEGRATION !== 'true' }, async t => {
+    const mysql = require('mysql2/promise');
+    const connection = await mysql.createConnection({
+        host: process.env.DB_HOST, port: Number(process.env.DB_PORT || 3306),
+        user: process.env.DB_USER, password: process.env.DB_PASSWORD, database: process.env.DB_NAME
+    });
+    t.after(() => connection.end());
+    await connection.query('SET NAMES utf8mb4 COLLATE utf8mb4_general_ci');
+    for (const definition of [
+        'organizations (id BIGINT PRIMARY KEY, name VARCHAR(190))',
+        'users (id BIGINT PRIMARY KEY, full_name VARCHAR(180))',
+        'platform_staff (id BIGINT PRIMARY KEY, full_name VARCHAR(180))',
+        'support_tickets (id BIGINT PRIMARY KEY, organization_id BIGINT, user_id BIGINT, subject VARCHAR(190), message TEXT, status VARCHAR(20), created_at DATETIME, assigned_staff_id BIGINT, assigned_agent_id BIGINT, support_token CHAR(32))',
+        'support_ticket_messages (id BIGINT PRIMARY KEY, ticket_id BIGINT)',
+        'audit_logs (id BIGINT PRIMARY KEY, organization_id BIGINT, entity_type VARCHAR(80), entity_id VARCHAR(80), action VARCHAR(100), details_json JSON)'
+    ]) await connection.query(`CREATE TEMPORARY TABLE ${definition} DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`);
+    await connection.query("INSERT INTO organizations VALUES (42,'Client')");
+    await connection.query("INSERT INTO users VALUES (7,'Demandeur')");
+    await connection.query("INSERT INTO support_tickets VALUES (1,42,7,'Produit','Demande','open',NOW(),NULL,NULL,NULL),(2,42,7,'Catégorie','Demande','open',NOW(),NULL,NULL,NULL),(3,42,7,'Assistance','Demande','open',NOW(),NULL,NULL,NULL)");
+    await connection.query("INSERT INTO audit_logs VALUES (1,42,'support_ticket','1','PRODUCT_DELETION_REQUESTED',JSON_OBJECT('type','product')),(2,42,'support_ticket','2','PRODUCT_DELETION_REQUESTED',JSON_OBJECT('type','category'))");
+    const original = db.execute;
+    let overview = false;
+    db.execute = async (sql, values) => {
+        if (sql.includes('SELECT * FROM platform_staff WHERE id')) return [[staffRow('SUPPORT')], []];
+        if (overview && !sql.includes('FROM support_tickets t WHERE')) {
+            if (sql.includes('FROM platform_staff') || sql.includes('GROUP BY s.status')) return [[], []];
+            return [[{}], []];
+        }
+        return connection.execute(sql, values);
+    };
+    t.after(() => { db.execute = original; });
+    const url = await listen(t, portalRoutes);
+    const response = await fetch(`${url}/support`, { headers: { Authorization: `Bearer ${staffToken()}` } });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.total, 2);
+    assert.deepEqual(result.items.map(item => item.id).sort(), [2, 3]);
+    overview = true;
+    const overviewResponse = await fetch(`${url}/overview`, { headers: { Authorization: `Bearer ${staffToken()}` } });
+    assert.equal(overviewResponse.status, 200);
+    assert.equal((await overviewResponse.json()).tickets.open, 2);
 });
 
 test('support staff can reply to a ticket as staff without touching users', async t => {

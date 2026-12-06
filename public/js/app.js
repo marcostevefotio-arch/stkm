@@ -677,7 +677,7 @@
             modal.innerHTML = `<button type="button" class="close" aria-label="Fermer">×</button><small>ASSISTANCE TECHNIQUE</small><h3>${esc(ticket.subject)}</h3><p>${esc(ticket.organization_name)} · ${esc(ticket.requester_name)}</p><span class="support-status status-${esc(ticket.status)}">${esc(supportStatusLabels[ticket.status])}</span><article class="support-message"><b>Demande initiale</b><p>${esc(ticket.message)}</p></article><div class="support-thread">${data.messages.map(item => `<article class="support-message${item.is_agent ? ' agent-message' : ''}"><b>${esc(item.full_name)} · ${esc(new Date(item.created_at).toLocaleString('fr-FR'))}</b><p>${esc(item.message)}</p></article>`).join('') || '<p class="notification-empty">Aucun échange supplémentaire.</p>'}</div><p class="error" role="alert" data-request-error></p>${ticket.status === 'closed' ? '' : '<form data-request-reply class="support-reply-form"><label>Répondre<textarea name="message" rows="3" maxlength="5000" required></textarea></label><button class="btn">Envoyer</button></form>'}<form data-request-status class="support-status-form"><label>Statut<select name="status">${Object.entries(supportStatusLabels).map(([value,label]) => `<option value="${value}"${ticket.status === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label><button class="table-action">Mettre à jour</button></form>`;
             modal.querySelector('.close').onclick = close;
             const thread = modal.querySelector('.support-thread'); thread.scrollTop = thread.scrollHeight;
-            if (data.deletionRequest && ticket.status !== 'closed') {
+            if (data.deletionRequest?.type === 'category' && ticket.status !== 'closed') {
                 const panel = document.createElement('div'); panel.className = 'panel';
                 panel.innerHTML = `<p><b>Suppression définitive demandée :</b> ${data.deletionRequest.products.map(product => `${esc(product.name)} (${esc(product.sku)})`).join(', ')}</p><p>Les lignes et mouvements seront supprimés ; paiements et remboursements réels resteront conservés.</p><button class="table-action danger" type="button">Valider et supprimer définitivement</button>`;
                 modal.querySelector('[data-request-error]').before(panel);
@@ -873,6 +873,12 @@
         try {
             const limit = 50, result = await api(`/api/support?limit=${limit}&offset=${offset}`); if (!panel.isConnected) return;
             panel.innerHTML = `<section class="panel"><div class="panel-head"><div><small>ASSISTANCE DE L’ÉTABLISSEMENT</small><h3>Créer une demande</h3><p>Les demandes sont visibles par vous et les propriétaires ou administrateurs de votre établissement.</p></div></div><form class="support-create-form"><label>Sujet<input name="subject" maxlength="190" minlength="4" required placeholder="Ex. Problème à l’enregistrement d’une vente"></label><label>Description<textarea name="message" rows="4" minlength="10" maxlength="5000" required placeholder="Décrivez les étapes et le message d’erreur éventuel. N’incluez pas de données médicales sensibles."></textarea></label><p class="error" role="alert"></p><button class="btn">Envoyer la demande</button></form></section><section class="panel"><div class="panel-head"><div><h3>${state.canAdminister ? 'Demandes de l’établissement' : 'Mes demandes'}</h3><p>${state.canAdminister ? 'Consultez et mettez à jour les demandes soumises par les membres.' : 'Suivez les réponses et le statut de vos demandes.'}</p></div></div><div data-support-table></div></section>`;
+            if (window.RedamsAccess.hasRole(state.profile, 'CASHIER', 'STOREKEEPER', 'PHARMACIST')) {
+                const button = document.createElement('button'); button.type = 'button'; button.className = 'table-action danger';
+                button.textContent = 'Demander la suppression d’un produit';
+                button.onclick = () => productDeletionRequestDialog('', () => renderSupportTickets(panel));
+                panel.querySelector('.support-create-form').before(button);
+            }
             const form = panel.querySelector('.support-create-form');
             form.onsubmit = async event => {
                 event.preventDefault(); const error = form.querySelector('.error'); error.textContent = '';
@@ -923,6 +929,16 @@
                         : '';
                 modal.innerHTML = `<button type="button" class="close" aria-label="Fermer">×</button><h3 id="support-ticket-heading">${esc(ticket.subject)}</h3><div class="support-ticket-meta"><span>${esc(ticket.requester_name)}</span><span>${esc(new Date(ticket.created_at).toLocaleString('fr-FR'))}</span><span class="support-status status-${esc(ticket.status)}">${esc(supportStatusLabels[ticket.status] || ticket.status)}</span></div><article class="support-message"><b>${esc(ticket.requester_name)} · Demande initiale</b><p>${esc(ticket.message)}</p></article><div class="support-thread">${data.messages.map(message => `<article class="support-message"><b>${esc(message.full_name)} · ${esc(new Date(message.created_at).toLocaleString('fr-FR'))}</b><p>${esc(message.message)}</p></article>`).join('') || '<p class="notification-empty">Aucun échange supplémentaire.</p>'}</div>${feedbackMarkup}${state.canAdminister ? `<form data-support-status-form class="support-status-form"><label>Statut<select name="status">${Object.entries(supportStatusLabels).map(([value, label]) => `<option value="${value}"${ticket.status === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label><p class="error" role="alert"></p><button class="table-action">Mettre à jour le statut</button></form>` : Number(ticket.user_id) === state.userId && !closed ? '<button type="button" class="table-action" data-support-close-ticket>Clôturer ma demande</button>' : ''}${closed ? '<p class="notification-empty">Cette demande est clôturée. Contactez un administrateur pour la rouvrir.</p>' : `<form data-support-reply-form class="support-reply-form"><label>Ajouter une réponse<textarea name="message" rows="3" maxlength="5000" minlength="2" required></textarea></label><p class="error" role="alert"></p><button class="btn">Envoyer la réponse</button></form>`}`;
                 modal.querySelector('.close').onclick = close;
+                if (state.canAdminister && data.deletionRequest?.type === 'product' && !closed) {
+                    const approval = document.createElement('section'); approval.className = 'panel';
+                    approval.innerHTML = `<p><b>Suppression définitive :</b> ${data.deletionRequest.products.map(product => `${esc(product.name)} (${esc(product.sku)})`).join(', ')}</p><p>Le stock, les mouvements et lignes liés seront supprimés. Les paiements et remboursements réels restent conservés.</p><p class="error" role="alert"></p><button type="button" class="table-action danger">Valider et supprimer définitivement</button>`;
+                    modal.querySelector('.support-thread').after(approval);
+                    approval.querySelector('button').onclick = async () => {
+                        if (!confirm('Confirmer la suppression irréversible de ce produit et de ses opérations liées ?')) return;
+                        try { const result = await api(`/api/support/${encodeURIComponent(ticketId)}/approve-product-deletion`, { method: 'POST' }); toast(result.message); await load(); }
+                        catch (reason) { approval.querySelector('.error').textContent = reason.message; }
+                    };
+                }
                 const statusForm = modal.querySelector('[data-support-status-form]');
                 if (statusForm) statusForm.onsubmit = async event => {
                     event.preventDefault(); const form = event.currentTarget, error = form.querySelector('.error'); error.textContent = '';
@@ -1275,6 +1291,24 @@
             form.onsubmit = async event => { event.preventDefault(); const error = form.querySelector('.error'), items = [...form.querySelectorAll('[data-receive-item]')].filter(input => Number(input.value) > 0).map(input => ({ item_id: input.dataset.receiveItem, quantity: input.value })); error.textContent = ''; if (!items.length) { error.textContent = 'Saisissez au moins une quantité à réceptionner.'; return; } try { const result = await api(`/api/purchases/${encodeURIComponent(order.id)}/receive`, { method: 'POST', body: JSON.stringify({ items }) }); modal.remove(); toast(result.message); await purchases(root); } catch (reason) { error.textContent = reason.message; } };
         } catch (error) { toast(error.message); }
     }
+    async function productDeletionRequestDialog(initialId = '', onCreated = null) {
+        try {
+            const products = await api('/api/support/product-deletion-products');
+            if (!products.length) { toast('Aucun produit actif disponible.'); return; }
+            const modal = document.createElement('div'); modal.className = 'overlay';
+            modal.innerHTML = `<form class="modal"><button type="button" class="close" aria-label="Fermer">×</button><h3>Demander la suppression d’un produit</h3><p>Le propriétaire ou un administrateur décidera de supprimer définitivement ce produit et ses opérations liées. Les paiements et remboursements réels seront conservés.</p><label>Produit<select name="product_id" required>${products.map(product => `<option value="${esc(product.id)}"${String(product.id) === String(initialId) ? ' selected' : ''}>${esc(product.name)} · ${esc(product.sku)}</option>`).join('')}</select></label><label>Motif<textarea name="reason" minlength="10" maxlength="1000" required></textarea></label><p class="error" role="alert"></p><button class="btn">Envoyer la demande</button></form>`;
+            document.body.append(modal);
+            modal.querySelector('.close').onclick = () => modal.remove();
+            modal.addEventListener('click', event => { if (event.target === modal) modal.remove(); });
+            modal.querySelector('form').onsubmit = async event => {
+                event.preventDefault(); const form = event.currentTarget;
+                try {
+                    const result = await api('/api/support/product-deletion-requests', { method: 'POST', body: JSON.stringify({ product_id: form.elements.product_id.value, reason: form.elements.reason.value }) });
+                    modal.remove(); toast(result.message); if (onCreated) await onCreated();
+                } catch (error) { form.querySelector('.error').textContent = error.message; }
+            };
+        } catch (error) { toast(error.message, 'error'); }
+    }
     async function products(root) {
         try {
             state.products = await api('/api/products'); root.innerHTML = `<div class="panel"><div class="panel-head"><div><h3>Catalogue des produits</h3><p>Stock géré par mouvements · estimations HT aux prix actuels, hors frais et non comptables.</p></div><div><button class="table-action" type="button" data-product-labels>Codes produits · Imprimer en lot</button>${window.RedamsAccess.hasRole(state.profile, 'OWNER', 'ADMIN') ? '<button class="table-action danger" type="button" data-delete-category>Demander la suppression d’une catégorie</button>' : ''}<button class="btn" id="add">＋ Nouveau produit</button></div></div><div data-products-table></div></div>`;
@@ -1291,7 +1325,7 @@
                     { label: 'Écart unitaire estimé', sortValue: product => product.purchase_cost === null ? -Infinity : Number(product.sale_price) - Number(product.purchase_cost), render: product => product.purchase_cost === null ? 'Inconnu' : `${(Number(product.sale_price) - Number(product.purchase_cost)).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${esc(state.settings.currency || 'XAF')}` },
                     { label: 'Ventes potentielles du stock', sortValue: product => Number(product.sale_price) * Number(product.quantity_on_hand), render: product => formatMoney(Number(product.sale_price) * Number(product.quantity_on_hand)) },
                     { label: 'Marge stock estimée', sortValue: product => product.purchase_cost === null ? -Infinity : (Number(product.sale_price) - Number(product.purchase_cost)) * Number(product.quantity_on_hand), render: product => product.purchase_cost === null ? 'Inconnu' : formatMoney((Number(product.sale_price) - Number(product.purchase_cost)) * Number(product.quantity_on_hand)) },
-                    { label: 'Actions', render: product => `<button class="table-action" type="button" data-product-label="${esc(product.id)}">Codes</button><button class="table-action" type="button" data-edit-product="${esc(product.id)}">Modifier</button><button class="table-action danger" type="button" data-archive-product="${esc(product.id)}">Archiver</button>${window.RedamsAccess.hasRole(state.profile, 'OWNER', 'ADMIN') ? `<button class="table-action danger" type="button" data-delete-product="${esc(product.id)}">Demander la suppression</button>` : ''}` }
+                    { label: 'Actions', render: product => `<button class="table-action" type="button" data-product-label="${esc(product.id)}">Codes</button><button class="table-action" type="button" data-edit-product="${esc(product.id)}">Modifier</button><button class="table-action danger" type="button" data-archive-product="${esc(product.id)}">Archiver</button>${window.RedamsAccess.hasRole(state.profile, 'OWNER', 'ADMIN', 'CASHIER', 'STOREKEEPER', 'PHARMACIST') ? `<button class="table-action danger" type="button" data-delete-product="${esc(product.id)}">${window.RedamsAccess.hasRole(state.profile, 'OWNER', 'ADMIN') ? 'Supprimer définitivement' : 'Demander la suppression'}</button>` : ''}` }
                 ]
             });
             $('#add').onclick = () => productForm(root);
@@ -1317,10 +1351,10 @@
                     if (button.hasAttribute('data-edit-product')) { productForm(root, state.products.find(product => String(product.id) === button.dataset.editProduct)); return; }
                     if (button.hasAttribute('data-delete-product')) {
                         const product = state.products.find(item => String(item.id) === button.dataset.deleteProduct);
-                        if (!product || !confirm(`Demander la suppression définitive de « ${product.name} » et de ses mouvements et lignes ? Après validation par le support, cette opération sera irréversible, même avec du stock. Les paiements et remboursements réels seront conservés.`)) return;
-                        const reason = prompt('Motif de la demande (10 à 1 000 caractères) :');
-                        if (reason === null) return;
-                        try { const result = await api('/api/products/deletion-requests', { method: 'POST', body: JSON.stringify({ type: 'product', product_id: product.id, reason }) }); toast(result.message); } catch (error) { toast(error.message); }
+                        if (!product) return;
+                        if (!window.RedamsAccess.hasRole(state.profile, 'OWNER', 'ADMIN')) { await productDeletionRequestDialog(product.id); return; }
+                        if (!confirm(`Supprimer définitivement « ${product.name} », son stock et ses mouvements et lignes liés ? Cette opération est irréversible. Les paiements et remboursements réels seront conservés.`)) return;
+                        try { const result = await api(`/api/products/${encodeURIComponent(product.id)}/permanent`, { method: 'DELETE' }); toast(result.message); await products(root); } catch (error) { toast(error.message, 'error'); }
                         return;
                     }
                     const product = state.products.find(item => String(item.id) === button.dataset.archiveProduct);

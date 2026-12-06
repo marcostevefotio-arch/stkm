@@ -14,6 +14,53 @@ async function listen(t,role='CASHIER',userId=7){
  return `http://127.0.0.1:${server.address().port}/api/support`;
 }
 
+test('cashiers, pharmacists and stockkeepers can request product deletion without catalogue access',async t=>{
+ const original=db.getConnection;
+ let commits=0, notifications=0;
+ db.getConnection=async()=>({
+  beginTransaction:async()=>{},commit:async()=>{commits++;},rollback:async()=>{},release:()=>{},
+  execute:async(sql,values)=>{
+   if(sql.startsWith('SELECT id,sku,name,category')){assert.deepEqual(values,[42,8]);return [[{id:8,sku:'S8',name:'Produit',category:'Cat'}],[]];}
+   if(sql.startsWith('INSERT INTO support_tickets'))return [{insertId:17},[]];
+   if(sql.startsWith('INSERT INTO notifications')){notifications++;assert.deepEqual(values.slice(-2),[7,42]);}
+   return [{affectedRows:1},[]];
+  }
+ });
+ t.after(()=>{db.getConnection=original;});
+ for(const role of ['CASHIER','PHARMACIST','STOREKEEPER']){
+  const response=await fetch(`${await listen(t,role)}/product-deletion-requests`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product_id:8,reason:'Suppression nécessaire'})});
+  assert.equal(response.status,201,role);
+ }
+ const forbidden=await fetch(`${await listen(t,'VIEWER')}/product-deletion-requests`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product_id:8,reason:'Suppression nécessaire'})});
+ assert.equal(forbidden.status,403);
+ assert.equal(commits,3);
+ assert.equal(notifications,3);
+});
+
+test('product request selector exposes only active product identifiers to the same organization',async t=>{
+ const original=db.execute;
+ db.execute=async(sql,values)=>{
+  assert.match(sql,/SELECT id,sku,name FROM products WHERE organization_id=\? AND is_active=1/);
+  assert.deepEqual(values,[42]);
+  return [[{id:8,sku:'S8',name:'Produit'}],[]];
+ };
+ t.after(()=>{db.execute=original;});
+ const response=await fetch(`${await listen(t,'CASHIER')}/product-deletion-products`);
+ assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),[{id:8,sku:'S8',name:'Produit'}]);
+});
+
+test('only tenant owners or administrators may approve product deletion requests',async t=>{
+ const original=db.getConnection;let calls=0;
+ db.getConnection=async()=>{calls++;throw Error('Unexpected database access');};
+ t.after(()=>{db.getConnection=original;});
+ for(const role of ['CASHIER','PHARMACIST','STOREKEEPER','VIEWER']){
+  const response=await fetch(`${await listen(t,role)}/12/approve-product-deletion`,{method:'POST'});
+  assert.equal(response.status,403,role);
+ }
+ assert.equal(calls,0);
+});
+
 test('members only receive their own support tickets, scoped to their organization',async t=>{
  const originalExecute=db.execute,queries=[];
  db.execute=async(sql,values)=>{

@@ -597,7 +597,7 @@ router.get('/support-requests/:id',async(req,res,next)=>{
 
 router.post('/support-requests/:id/approve-product-deletion',async(req,res,next)=>{
  if(!validId(req.params.id))return res.status(400).json({error:'Identifiant invalide.'});
- try{res.json(await productDeletion.approveDeletion(req.params.id,{userId:req.user.id}));}
+ try{res.json(await productDeletion.approveDeletion(req.params.id,{scope:'platform',userId:req.user.id}));}
  catch(error){if(error.status)return res.status(error.status).json({error:error.message});next(error);}
 });
 

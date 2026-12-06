@@ -15,6 +15,7 @@ const { DOCUMENTS: LEGAL_DOCUMENTS, loadLegalSettings, normalizeLegalSettings } 
 const { STAFF_ROLES, canWrite, portalSecret, generateApiToken, validateShifts, isOnDuty, normalizeTime } = require('../config/portal-access');
 
 const validId = value => /^[1-9]\d{0,19}$/.test(String(value || ''));
+const platformSupportTicket = alias => `NOT EXISTS (SELECT 1 FROM audit_logs a WHERE a.organization_id=${alias}.organization_id AND a.entity_type='support_ticket' AND BINARY a.entity_id=BINARY CAST(${alias}.id AS CHAR) AND a.action='PRODUCT_DELETION_REQUESTED' AND JSON_UNQUOTE(JSON_EXTRACT(a.details_json,'$.type'))='product')`;
 const validEmail = value => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 190;
 const validDate = value => {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -164,7 +165,7 @@ router.get('/overview', async (req, res, next) => {
             one("SELECT COUNT(*) total,SUM(status='active') active,SUM(status='suspended') suspended FROM organizations"),
             db.execute("SELECT s.status,COUNT(*) total FROM subscriptions s WHERE s.id=(SELECT MAX(s2.id) FROM subscriptions s2 WHERE s2.organization_id=s.organization_id) GROUP BY s.status").then(([rows]) => rows),
             one("SELECT COUNT(*) total FROM subscriptions s WHERE s.id=(SELECT MAX(s2.id) FROM subscriptions s2 WHERE s2.organization_id=s.organization_id) AND s.current_period_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(),INTERVAL 7 DAY)"),
-            one("SELECT SUM(status='open') open_count,SUM(status='in_progress') in_progress,SUM(status<>'closed' AND assigned_staff_id IS NULL AND assigned_agent_id IS NULL) unassigned FROM support_tickets"),
+            one(`SELECT SUM(status='open') open_count,SUM(status='in_progress') in_progress,SUM(status<>'closed' AND assigned_staff_id IS NULL AND assigned_agent_id IS NULL) unassigned FROM support_tickets t WHERE ${platformSupportTicket('t')}`),
             one("SELECT SUM(status='open') open_count,SUM(status='in_progress') in_progress,SUM(status IN ('open','in_progress') AND priority='urgent') urgent FROM platform_claims"),
             one("SELECT SUM(status IN ('draft','sent')) pending_count,COALESCE(SUM(CASE WHEN status IN ('draft','sent') THEN total_amount END),0) pending_amount,SUM(status='sent' AND due_date<CURDATE()) overdue FROM platform_invoices"),
             one('SELECT COUNT(*) total FROM client_api_tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at>NOW())'),
@@ -217,7 +218,7 @@ router.get('/clients/:id', async (req, res, next) => {
                                  FROM subscriptions s JOIN plans p ON p.id=s.plan_id LEFT JOIN plans tp ON tp.id=s.target_plan_id WHERE s.organization_id=? ORDER BY s.id DESC LIMIT 1`, [req.params.id]);
         const [owners] = await db.execute("SELECT full_name,email,role FROM users WHERE organization_id=? AND role IN ('OWNER','ADMIN') AND is_active=TRUE ORDER BY id LIMIT 5", [req.params.id]);
         const [[users]] = await db.execute("SELECT COUNT(*) total FROM users WHERE organization_id=? AND is_active=TRUE AND role<>'SUPER_ADMIN'", [req.params.id]);
-        const [tickets] = await db.execute('SELECT id,subject,status,created_at FROM support_tickets WHERE organization_id=? ORDER BY id DESC LIMIT 5', [req.params.id]);
+        const [tickets] = await db.execute(`SELECT t.id,t.subject,t.status,t.created_at FROM support_tickets t WHERE t.organization_id=? AND ${platformSupportTicket('t')} ORDER BY t.id DESC LIMIT 5`, [req.params.id]);
         const [claims] = await db.execute('SELECT id,reference,subject,status,priority,created_at FROM platform_claims WHERE organization_id=? ORDER BY id DESC LIMIT 5', [req.params.id]);
         const [invoices] = await db.execute("SELECT i.id,i.invoice_number,i.total_amount,i.currency,i.status,i.due_date,EXISTS(SELECT 1 FROM subscription_payments sp WHERE sp.subscription_id=i.subscription_id AND sp.provider_reference=i.invoice_number AND sp.payment_status='paid') has_receipt FROM platform_invoices i WHERE i.organization_id=? ORDER BY i.id DESC LIMIT 5", [req.params.id]);
         res.json({ organization: orgs[0], subscription: subscriptions[0] || null, contacts: owners, active_users: Number(users.total), tickets, claims, invoices });
@@ -929,7 +930,7 @@ router.post('/claims/:id/notes', requireWrite('claims'), async (req, res, next) 
 });
 
 router.get('/support', async (req, res, next) => {
-    const { limit, offset } = paging(req.query), status = text(req.query.status, 20), query = text(req.query.q, 120), clauses = [], values = [];
+    const { limit, offset } = paging(req.query), status = text(req.query.status, 20), query = text(req.query.q, 120), clauses = [platformSupportTicket('t')], values = [];
     if (status && !['open', 'in_progress', 'closed'].includes(status)) return res.status(400).json({ error: 'Statut invalide.' });
     if (status) { clauses.push('t.status=?'); values.push(status); }
     if (req.query.mine === '1') { clauses.push('t.assigned_staff_id=?'); values.push(req.staff.id); }
@@ -943,6 +944,15 @@ router.get('/support', async (req, res, next) => {
              FROM support_tickets t JOIN organizations o ON o.id=t.organization_id JOIN users u ON u.id=t.user_id LEFT JOIN platform_staff s ON s.id=t.assigned_staff_id
              ${where} ORDER BY FIELD(t.status,'open','in_progress','closed'),t.id DESC LIMIT ? OFFSET ?`, [...values, limit, offset]);
         res.json({ items, total: Number(count.total), limit, offset });
+    } catch (error) { next(error); }
+});
+
+router.use('/support/:id', async (req, res, next) => {
+    if (!validId(req.params.id)) return res.status(400).json({ error: 'Identifiant invalide.' });
+    try {
+        const [rows] = await db.execute("SELECT id FROM audit_logs WHERE entity_type='support_ticket' AND entity_id=? AND action='PRODUCT_DELETION_REQUESTED' AND JSON_UNQUOTE(JSON_EXTRACT(details_json,'$.type'))='product' LIMIT 1", [req.params.id]);
+        if (rows.length) return res.status(404).json({ error: 'Demande introuvable.' });
+        next();
     } catch (error) { next(error); }
 });
 
@@ -965,7 +975,7 @@ router.get('/support/:id', async (req, res, next) => {
 
 router.post('/support/:id/approve-product-deletion', requireWrite('support'), async (req, res, next) => {
     if (!validId(req.params.id)) return res.status(400).json({ error: 'Identifiant invalide.' });
-    try { res.json(await productDeletion.approveDeletion(req.params.id, { staffId: req.staff.id, admin: req.staff.role === 'PLATFORM_ADMIN' })); }
+    try { res.json(await productDeletion.approveDeletion(req.params.id, { scope: 'platform', staffId: req.staff.id, admin: req.staff.role === 'PLATFORM_ADMIN' })); }
     catch (error) { if (error.status) return res.status(error.status).json({ error: error.message }); next(error); }
 });
 
@@ -1168,7 +1178,7 @@ router.get('/work-history', async (req, res, next) => {
                            AVG(f.rating) average_rating,COUNT(f.id) rating_count
                     FROM support_tickets t LEFT JOIN support_ticket_feedback f ON f.ticket_id=t.id
                     WHERE t.status='closed' AND t.closed_at>=? AND t.closed_at<?
-                          AND t.assigned_staff_id IS NOT NULL
+                          AND t.assigned_staff_id IS NOT NULL AND ${platformSupportTicket('t')}
                     GROUP BY t.assigned_staff_id
                  ) t ON t.assigned_staff_id=s.id
                  WHERE (? IS NULL OR s.id=?) ORDER BY s.full_name`,
@@ -1185,7 +1195,7 @@ router.get('/work-history', async (req, res, next) => {
                  JOIN organizations o ON o.id=t.organization_id
                  LEFT JOIN support_ticket_feedback f ON f.ticket_id=t.id
                  WHERE t.status='closed' AND t.closed_at>=? AND t.closed_at<?
-                       AND (? IS NULL OR t.assigned_staff_id=?)
+                       AND (? IS NULL OR t.assigned_staff_id=?) AND ${platformSupportTicket('t')}
                  ORDER BY t.closed_at DESC,t.id DESC LIMIT ? OFFSET ?`,
                 [startTime, endTime, selectedStaff, selectedStaff, taskPage.limit, taskPage.offset]
             ),
